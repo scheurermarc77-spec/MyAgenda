@@ -4,7 +4,40 @@ const calendars = await Calendar.forEvents();
 const from = new Date(); from.setHours(0,0,0,0);
 const to = new Date(from); to.setDate(to.getDate()+365);
 const events = await CalendarEvent.between(from,to,calendars);
-const payload = {calendars:calendars.map(c=>({id:c.identifier,name:c.title,color:'#'+c.color.hex.replace(/^#/,'')})),events:events.map(e=>({title:e.title||'(Ohne Titel)',start:e.startDate.getTime(),end:e.endDate.getTime(),cal:e.calendar.identifier,allDay:e.isAllDay})),updated:Date.now()};
+let reminderStatus = "";
+try {
+  const pending = await Notification.allPending();
+  const own = pending.filter(n => String(n.identifier).startsWith("myagenda-reminder-"));
+  const now = Date.now();
+  const upcoming = events.filter(e => !e.isAllDay && e.startDate.getTime()-1800000 > now).sort((a,b)=>a.startDate-b.startDate);
+  const unique = new Map();
+  for (const e of upcoming) {
+    const id = "myagenda-reminder-" + e.calendar.identifier + "-" + e.identifier + "-" + e.startDate.getTime();
+    if (!unique.has(id)) unique.set(id,e);
+  }
+  const capacity = Math.max(0, Math.min(60, 60-(pending.length-own.length)));
+  const desired = Array.from(unique.entries()).slice(0,capacity);
+  const desiredIds = new Set(desired.map(x=>x[0]));
+  const obsolete = own.filter(n=>!desiredIds.has(n.identifier)).map(n=>n.identifier);
+  if(obsolete.length) await Notification.removePending(obsolete);
+  const existing = new Map(own.map(n=>[n.identifier,n]));
+  let count=0;
+  for(const [id,e] of desired){
+    const df=new DateFormatter();df.dateFormat="HH:mm";
+    const title="MyAgenda · in 30 Minuten", body=df.string(e.startDate)+" · "+(e.title||"Termin");
+    const old=existing.get(id);
+    if(!old||old.title!==title||old.body!==body){
+      const n=new Notification();n.identifier=id;n.title=title;n.body=body;n.sound="default";
+      n.openURL="scriptable:///run?scriptName=MyAgenda";
+      n.setTriggerDate(new Date(e.startDate.getTime()-1800000));
+      await n.schedule();
+    }
+    count++;
+  }
+  reminderStatus=count+" Erinnerungen geplant";
+} catch(err){reminderStatus="Erinnerungen nicht verfügbar";console.log(String(err));}
+
+const payload = {calendars:calendars.map(c=>({id:c.identifier,name:c.title,color:'#'+c.color.hex.replace(/^#/,'')})),events:events.map(e=>({title:e.title||'(Ohne Titel)',start:e.startDate.getTime(),end:e.endDate.getTime(),cal:e.calendar.identifier,allDay:e.isAllDay})),updated:Date.now(),reminderStatus};
 const data=JSON.stringify(payload).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
 const html=`<!doctype html><html lang="de-CH"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'"><style>
 *{box-sizing:border-box}body{margin:0;background:#eef3fa;color:#18263e;font:16px -apple-system,sans-serif}main{max-width:700px;margin:auto;padding:14px 14px 50px}header{background:linear-gradient(135deg,#268cf4,#173779);color:white;border-radius:23px;padding:23px}h1{margin:0;font-size:33px}header p{margin:8px 0 0;font-size:13px;color:#e1eeff}.row{display:flex;gap:8px;margin:12px 0}.row>*{flex:1}button,select,input{font:inherit;color:inherit;background:white;border:1px solid #cbd6e6;border-radius:12px;padding:12px;min-width:0}button.active{color:white;background:#2359bf;border-color:#2359bf}input[type=search]{width:100%}details{margin:12px 0;padding:13px;background:white;border-radius:14px}label{display:flex;align-items:center;gap:9px;padding:8px 0}label input{accent-color:#2359bf}h2{font-size:18px;margin:22px 0 8px;background:#2359bf;color:white;padding:12px;border-radius:12px}h3{font-size:14px;margin:14px 0 5px;padding-left:8px;border-left:4px solid var(--c)}article{background:white;border-radius:13px;margin:7px 0;padding:13px 14px;border-left:5px solid var(--c);overflow-wrap:anywhere}small{color:#596b83}article div{font-weight:600;margin:5px 0}#count{font-size:13px;color:#596b83}@media(prefers-color-scheme:dark){body{background:#111827;color:#e5edf9}article,details,button,select,input{background:#202c40;color:#e5edf9;border-color:#3c4b65}small,#count{color:#a9bad1}}
@@ -12,7 +45,7 @@ const html=`<!doctype html><html lang="de-CH"><head><meta charset="utf-8"><meta 
 const D=${data};const $=id=>document.getElementById(id);const C=new Map(D.calendars.map(c=>[c.id,c]));let mode='date',selected=new Set(C.keys());const day=new Intl.DateTimeFormat('de-CH',{weekday:'long',day:'numeric',month:'long',year:'numeric'}),time=new Intl.DateTimeFormat('de-CH',{hour:'2-digit',minute:'2-digit'});function el(tag,t,p){let n=document.createElement(tag);n.textContent=t;p.append(n);return n}function cal(e){return C.get(e.cal)||{name:'Kalender',color:'#3979dd'}}function aGap(list){let gap=el('div','',list);gap.style.height='9px'}function midnight(d){let x=new Date(d);x.setHours(0,0,0,0);return x}function plus(d,n){let x=new Date(d);x.setDate(x.getDate()+n);return x}const today=midnight(Date.now());let week=new Date(today),chosen=+today;function key(d){return 'day-'+(+midnight(d))}function nav(){let bar=$('weekdays');bar.replaceChildren();$('weeklabel').textContent=week.toLocaleDateString('de-CH')+' – '+plus(week,6).toLocaleDateString('de-CH');$('prevweek').disabled=week<=today;$('nextweek').disabled=plus(week,7)>=plus(today,365);for(let i=0;i<7;i++){let d=plus(week,i),btn=el('button',['So','Mo','Di','Mi','Do','Fr','Sa'][d.getDay()],bar);el('div',String(d.getDate())+'.',btn);btn.disabled=d<today||d>=plus(today,365);btn.classList.toggle('active',+d===chosen);btn.onclick=()=>{chosen=+d;let days=Math.round((Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())-Date.UTC(today.getFullYear(),today.getMonth(),today.getDate()))/86400000)+1;if(days>Number($('range').value))$('range').value=String([1,7,30,90,365].find(n=>n>=days));mode='date';$('date').classList.add('active');$('calendar').classList.remove('active');render();let target=$(key(d));if(target)target.scrollIntoView({behavior:'smooth',block:'start'})}}}
 $('prevweek').onclick=()=>{week=plus(week,-7);nav()};$('nextweek').onclick=()=>{week=plus(week,7);nav()};
 function render(){let list=$('list');list.replaceChildren();let start=today,end=plus(start,Number($('range').value));let q=$('search').value.toLowerCase().trim();let es=D.events.filter(e=>selected.has(e.cal)&&e.start<+end&&(e.end>+start||e.start>=+start)&&(e.title+' '+cal(e).name).toLowerCase().includes(q)).sort((a,b)=>a.start-b.start);const byCal=(a,b)=>cal(a).name.localeCompare(cal(b).name,'de-CH')||a.cal.localeCompare(b.cal)||a.start-b.start;$('count').textContent=es.length+' Termine';$('filtertitle').textContent='Kalender ('+selected.size+' von '+C.size+')';function entry(e,parent,showDate){let a=el('article','',parent);a.style.setProperty('--c',cal(e).color);let s=new Date(e.start),en=new Date(e.end);el('small',(showDate?day.format(s)+' · ':'')+(e.allDay?'Ganztägig':time.format(s)+' – '+(s.toDateString()!==en.toDateString()?day.format(en)+' ':'')+time.format(en)),a);el('div',e.title,a)}if(mode==='date'){for(let d=start;d<end;d=plus(d,1)){let next=plus(d,1),heading=el('h2',day.format(d),list);heading.id=key(d);let group=es.filter(e=>e.start<+next&&(e.end>+d||e.start>=+d)).sort(byCal);let cols=el('div','',list);cols.className='dailycols';let left=el('div','',cols),right=el('div','',cols);function isRight(e){let n=cal(e).name.trim().toLowerCase();return n==='kalender'||n==='1:1 mit remo'||n==='sj_26_27_sl'}for(let side of [false,true]){let col=side?right:left,items=group.filter(e=>isRight(e)===side),allDay=items.filter(e=>e.allDay),timed=items.filter(e=>!e.allDay);for(let e of allDay)entry(e,col,false);if(allDay.length&&timed.length)aGap(col);let last=null;for(let e of timed){if(last!==null&&last!==e.cal)aGap(col);last=e.cal;entry(e,col,false)}if(!items.length)el('small','Keine Termine',col)}}}else{let last=null;for(let e of es.sort(byCal)){if(last!==null&&last!==e.cal)aGap(list);last=e.cal;entry(e,list,true)}if(!es.length)el('p','Keine passenden Termine.',list)}nav()}
-function filters(){$('filters').replaceChildren();for(let c of D.calendars){let l=el('label','',$('filters')),i=document.createElement('input');i.type='checkbox';i.checked=selected.has(c.id);i.onchange=()=>{i.checked?selected.add(c.id):selected.delete(c.id);render()};l.append(i);let dot=el('span','●',l);dot.style.color=c.color;el('span',c.name,l)}}$('all').onclick=()=>{selected=new Set(C.keys());filters();render()};$('none').onclick=()=>{selected.clear();filters();render()};for(let m of ['date','calendar'])$(m).onclick=()=>{mode=m;for(let n of ['date','calendar'])$(n).classList.toggle('active',n===m);render()};$('range').onchange=render;$('search').oninput=render;$('status').textContent='Version 1.9 · Lokal eingelesen: '+new Date(D.updated).toLocaleString('de-CH');filters();render();
+function filters(){$('filters').replaceChildren();for(let c of D.calendars){let l=el('label','',$('filters')),i=document.createElement('input');i.type='checkbox';i.checked=selected.has(c.id);i.onchange=()=>{i.checked?selected.add(c.id):selected.delete(c.id);render()};l.append(i);let dot=el('span','●',l);dot.style.color=c.color;el('span',c.name,l)}}$('all').onclick=()=>{selected=new Set(C.keys());filters();render()};$('none').onclick=()=>{selected.clear();filters();render()};for(let m of ['date','calendar'])$(m).onclick=()=>{mode=m;for(let n of ['date','calendar'])$(n).classList.toggle('active',n===m);render()};$('range').onchange=render;$('search').oninput=render;$('status').textContent='Version 2.0 · Lokal eingelesen: '+new Date(D.updated).toLocaleString('de-CH')+' · '+D.reminderStatus;filters();render();
 </script></body></html>`;
 const w=new WebView();await w.loadHTML(html);await w.present(true);
 } catch(e){const a=new Alert();a.title='MyAgenda';a.message='Kalender konnten nicht angezeigt werden. Prüfe in den iPhone-Einstellungen den vollständigen Kalenderzugriff für Scriptable. Details: '+String(e);a.addAction('OK');await a.presentAlert();}
