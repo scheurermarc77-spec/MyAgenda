@@ -1,0 +1,23 @@
+name: MyAgenda iOS compile check
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-ios.yml'
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        working-directory: native
+        run: xcodegen generate
+      - name: Compile for iOS without signing
+        working-directory: native
+        run: xcodebuild -project MyAgenda.xcodeproj -scheme MyAgenda -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
