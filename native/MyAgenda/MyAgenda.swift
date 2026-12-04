@@ -12,6 +12,9 @@ import UserNotifications
  @Published var calendars: [EKCalendar] = []
  @Published var events: [EKEvent] = []
  @Published var error = ""
+ @Published var remindersEnabled = UserDefaults.standard.object(forKey:"remindersEnabled") as? Bool ?? true
+ private var reminderTask: Task<Void,Never>?
+ @Published var reminderStatus = ""
  @Published var anchor = Calendar.current.startOfDay(for: Date())
  @Published var placements: [String:String] = UserDefaults.standard.dictionary(forKey:"placements") as? [String:String] ?? [:]
  let cal = Calendar.current
@@ -28,12 +31,81 @@ import UserNotifications
   let start = weekStart(month)
   let end = cal.date(byAdding: .day, value: 70, to: start)!
   events = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: calendars)).sorted { $0.startDate < $1.startDate }
+  scheduleReminders()
  }
  func place(_ c: EKCalendar) -> String { placements[c.calendarIdentifier] ?? (["kalender","1:1 mit remo","sj_26_27_sl"].contains(c.title.lowercased()) ? "R" : "L") }
- func set(_ c: EKCalendar,_ p: String) { placements[c.calendarIdentifier] = p; UserDefaults.standard.set(placements, forKey:"placements") }
+ func set(_ c: EKCalendar,_ p: String) { placements[c.calendarIdentifier] = p; UserDefaults.standard.set(placements, forKey:"placements"); scheduleReminders() }
+ func setReminders(_ enabled: Bool) {
+  remindersEnabled = enabled
+  UserDefaults.standard.set(enabled,forKey:"remindersEnabled")
+  scheduleReminders()
+ }
+ func scheduleReminders() {
+  reminderTask?.cancel()
+  reminderTask = Task { await refreshReminders() }
+ }
+ private func refreshReminders() async {
+  let center = UNUserNotificationCenter.current()
+  let existing = await center.pendingNotificationRequests()
+  guard !Task.isCancelled else { return }
+  let own = existing.filter { $0.identifier.hasPrefix("myagenda-") }
+  if !remindersEnabled {
+   center.removePendingNotificationRequests(withIdentifiers:own.map(\.identifier))
+   reminderStatus = "Aus"
+   return
+  }
+  do {
+   let permitted = try await center.requestAuthorization(options:[.alert,.sound,.badge])
+   guard !Task.isCancelled else { return }
+   guard permitted else { reminderStatus = "Mitteilungen nicht erlaubt"; return }
+   let now = Date()
+   let end = cal.date(byAdding:.year,value:1,to:now)!
+   let upcoming = store.events(matching:store.predicateForEvents(withStart:now,end:end,calendars:calendars)).filter { !$0.isAllDay && $0.startDate.timeIntervalSince(now)>1800 && place($0.calendar) != "O" }.sorted { $0.startDate < $1.startDate }
+   let capacity = max(0,min(60,60-(existing.count-own.count)))
+   var requests = [UNNotificationRequest]()
+   var seen = Set<String>()
+   for event in upcoming {
+    if requests.count >= capacity { break }
+    let id = "myagenda-"+event.calendar.calendarIdentifier+"-"+event.calendarItemIdentifier+"-"+String(event.startDate.timeIntervalSince1970)
+    guard seen.insert(id).inserted else { continue }
+    let content = UNMutableNotificationContent()
+    content.title = "MyAgenda · in 30 Minuten"
+    content.body = event.startDate.formatted(date:.omitted,time:.shortened)+" · "+(event.title ?? "Termin")
+    content.sound = .default
+    let trigger = UNTimeIntervalNotificationTrigger(timeInterval:max(1,event.startDate.timeIntervalSinceNow-1800),repeats:false)
+    requests.append(UNNotificationRequest(identifier:id,content:content,trigger:trigger))
+   }
+   guard !Task.isCancelled else { return }
+   let ids = Set(requests.map(\.identifier))
+   center.removePendingNotificationRequests(withIdentifiers:own.filter { !ids.contains($0.identifier) }.map(\.identifier))
+   for request in requests {
+    guard !Task.isCancelled else { return }
+    try await center.add(request)
+   }
+   reminderStatus = String(requests.count)+" Erinnerungen geplant"
+  } catch { if !Task.isCancelled { reminderStatus = "Erinnerungen nicht verfügbar" } }
+ }
+ func searchDates(_ query:String) -> [Date] {
+  let start = cal.startOfDay(for:Date())
+  let end = cal.date(byAdding:.year,value:1,to:start)!
+  let matches = store.events(matching:store.predicateForEvents(withStart:start,end:end,calendars:calendars)).filter { matchesQuery($0,query) && place($0.calendar) != "O" }
+  var dates = Set<Date>()
+  for event in matches {
+   var date = max(start,cal.startOfDay(for:event.startDate))
+   while date < end && (date < event.endDate || date <= event.startDate) {
+    dates.insert(date)
+    date = cal.date(byAdding:.day,value:1,to:date)!
+   }
+  }
+  return dates.sorted()
+ }
+ func matchesQuery(_ event:EKEvent,_ query:String) -> Bool {
+  query.isEmpty || (event.title ?? "").localizedCaseInsensitiveContains(query) || (event.location ?? "").localizedCaseInsensitiveContains(query) || event.calendar.title.localizedCaseInsensitiveContains(query)
+ }
  func items(_ date: Date,_ side: String,_ query: String) -> [EKEvent] {
   let start = cal.startOfDay(for: date), end = cal.date(byAdding:.day,value:1,to:start)!
-  return events.filter { $0.startDate < end && $0.endDate > start && place($0.calendar) == side && (query.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(query) || ($0.location ?? "").localizedCaseInsensitiveContains(query)) }.sorted { a,b in a.isAllDay != b.isAllDay ? a.isAllDay : a.startDate < b.startDate }
+  let source = query.isEmpty ? events : store.events(matching:store.predicateForEvents(withStart:start,end:end,calendars:calendars))
+  return source.filter { $0.startDate < end && ($0.endDate > start || $0.startDate >= start) && place($0.calendar) == side && matchesQuery($0,query) }.sorted { a,b in a.isAllDay != b.isAllDay ? a.isAllDay : a.startDate < b.startDate }
  }
  func weekStart(_ date: Date) -> Date { let d = cal.startOfDay(for:date); return cal.date(byAdding:.day,value:-((cal.component(.weekday,from:d)+5)%7),to:d)! }
  func move(_ days: Int) { anchor = cal.date(byAdding:.day,value:days,to:anchor)!; reload() }
@@ -47,24 +119,33 @@ struct AgendaView: View {
  @State private var newCalendar = false
  @State private var settings = false
  @State private var query = ""
+ @State private var pastExpanded = false
+ private var searchTerm: String { query.trimmingCharacters(in:.whitespacesAndNewlines) }
+ private var visibleDates: [Date] {
+  if !searchTerm.isEmpty { return model.searchDates(searchTerm) }
+  let base = weekly ? model.weekStart(model.anchor) : model.anchor
+  return (0..<(viewMode == 2 ? 1 : weekly ? 7 : 30)).compactMap { model.cal.date(byAdding:.day,value:$0,to:base) }
+ }
  @State private var edit: EditItem?
  @State private var selectedDate = Date()
  @State private var datePicker = false
  var body: some View {
   NavigationStack {
    VStack(spacing:6) {
-    HStack { Button { navigate(-1) } label: { Image(systemName:"chevron.left") }; Spacer(); Button { selectedDate = model.anchor; datePicker = true } label: { Text(model.anchor.formatted(date:.abbreviated,time:.omitted)) }; Spacer(); Button("Heute") { model.anchor = model.cal.startOfDay(for:Date()); model.reload() }; Spacer(); Button { navigate(1) } label: { Image(systemName:"chevron.right") } }.padding(.horizontal)
+    HStack { Button { navigate(-1) } label: { Image(systemName:"chevron.left") }; Spacer(); Button { selectedDate = model.anchor; datePicker = true } label: { Text(model.anchor.formatted(date:.abbreviated,time:.omitted)) }; Spacer(); Button { navigate(1) } label: { Image(systemName:"chevron.right") } }.padding(.horizontal)
     if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).font(.footnote) }
     Picker("Ansicht",selection:$viewMode) { Text("Agenda").tag(0); Text("Woche").tag(1); Text("Monat").tag(2) }.pickerStyle(.segmented).padding(.horizontal)
+    TextField("Termine suchen …",text:$query).textFieldStyle(.roundedBorder).padding(.horizontal)
+    Button("Heute") { query = ""; model.anchor = model.cal.startOfDay(for:Date()); model.reload() }.font(.subheadline).frame(maxWidth:.infinity)
     ScrollView { LazyVStack(spacing:8) {
-     if viewMode == 2 { monthGrid() }
-     ForEach(0..<(viewMode == 2 ? 1 : weekly ? 7 : 30),id:\.self) { offset in
-      let base = weekly ? model.weekStart(model.anchor) : model.anchor
-      let date = model.cal.date(byAdding:.day,value:offset,to:base)!
-      VStack(alignment:.leading,spacing:4) {
-       HStack { Text(date.formatted(.dateTime.weekday(.wide).day().month().year())).font(.headline); Spacer(); Button { createEvent(date) } label: { Image(systemName:"plus.circle") }.accessibilityLabel("Termin an diesem Tag erstellen") }.padding(8).foregroundStyle(.white).background(model.cal.isDateInToday(date) ? Color.teal : Color.blue,in:RoundedRectangle(cornerRadius:9))
-       HStack(alignment:.top,spacing:6) { column(date,"L"); column(date,"R") }
-      }
+     if viewMode == 2 && searchTerm.isEmpty { monthGrid() }
+     if weekly && searchTerm.isEmpty {
+      let past = visibleDates.filter { $0 < model.cal.startOfDay(for:Date()) }
+      if !past.isEmpty { DisclosureGroup("Vergangene Tage",isExpanded:$pastExpanded) { ForEach(past,id:\.self) { date in daySection(date) } }.font(.caption).padding(6) }
+      ForEach(visibleDates.filter { $0 >= model.cal.startOfDay(for:Date()) },id:\.self) { date in daySection(date) }
+     } else {
+      ForEach(visibleDates,id:\.self) { date in daySection(date) }
+      if !searchTerm.isEmpty && visibleDates.isEmpty { Text("Keine passenden Termine").foregroundStyle(.secondary).padding() }
      }
     }.padding(.horizontal,10) }
    }
@@ -73,8 +154,7 @@ struct AgendaView: View {
     Button { createEvent(model.anchor) } label: { Image(systemName:"plus") }
     Button { settings = true } label: { Image(systemName:"gearshape") }
    }}
-   .searchable(text:$query,prompt:"Termine suchen")
-   .sheet(isPresented:$settings) { NavigationStack { List(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
+   .sheet(isPresented:$settings) { NavigationStack { List { Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
    .sheet(isPresented:$datePicker) { NavigationStack { DatePicker("Datum",selection:$selectedDate,displayedComponents:.date).datePickerStyle(.graphical).padding().navigationTitle("Datum auswählen").toolbar { Button("Fertig") { model.anchor = model.cal.startOfDay(for:selectedDate); model.reload(); datePicker = false } } } }
    .sheet(item:$edit,onDismiss:{model.reload()}) { item in EventEditor(store:model.store,event:item.event) }
    .task { await model.start() }
@@ -109,7 +189,7 @@ struct AgendaView: View {
   let first = model.cal.dateInterval(of:.month,for:model.anchor)!.start
   let base = model.weekStart(first)
   return VStack(spacing:4) {
-   Text(first.formatted(.dateTime.month(.wide).year())).font(.headline)
+   HStack { Text(first.formatted(.dateTime.month(.wide).year())).font(.headline); Spacer(); Button("Fertig") { viewMode = 0 } }
    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:3),count:7),spacing:4) {
     ForEach(["Mo","Di","Mi","Do","Fr","Sa","So"],id:\.self) { label in Text(label).font(.caption2).foregroundStyle(.secondary) }
     ForEach(0..<42,id:\.self) { offset in
@@ -127,8 +207,21 @@ struct AgendaView: View {
    }
   }.padding(8).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:10))
  }
+ func daySection(_ date:Date) -> some View {
+  VStack(alignment:.leading,spacing:4) {
+   HStack { Text(date.formatted(.dateTime.weekday(.wide).day().month().year())).font(.headline); Spacer(); Button { createEvent(date) } label: { Image(systemName:"plus.circle") }.accessibilityLabel("Termin an diesem Tag erstellen") }.padding(8).foregroundStyle(.white).background(model.cal.isDateInToday(date) ? Color.teal : Color.blue,in:RoundedRectangle(cornerRadius:9))
+   HStack(alignment:.top,spacing:6) { column(date,"L"); column(date,"R") }
+  }
+ }
  func column(_ date:Date,_ side:String) -> some View {
-  VStack(spacing:4) { ForEach(Array(model.items(date,side,query).enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)}) } }.frame(maxWidth:.infinity,alignment:.topLeading)
+  let items = model.items(date,side,searchTerm)
+  let allDay = items.filter(\.isAllDay)
+  let timed = items.filter { !$0.isAllDay }
+  return VStack(spacing:4) {
+   ForEach(Array(allDay.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)}) }
+   if !allDay.isEmpty && !timed.isEmpty { Rectangle().fill(Color.red.opacity(0.9)).frame(height:2).padding(.vertical,3) }
+   ForEach(Array(timed.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)}) }
+  }.frame(maxWidth:.infinity,alignment:.topLeading)
  }
 }
 struct EventCard: View {
