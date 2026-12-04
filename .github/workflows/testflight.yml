@@ -42,8 +42,9 @@ jobs:
           trap 'rm -f "$KEY"' EXIT
           printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY"
           unset ASC_PRIVATE_KEY
+          if ! openssl pkey -in "$KEY" -noout >/dev/null 2>&1; then echo "::error::Invalid private key format"; exit 1; fi
           BUILD_NUMBER="$((100000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))"
           xcodebuild -version
-          xcodebuild -project MyAgenda.xcodeproj -scheme MyAgenda -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MyAgenda.xcarchive" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD_NUMBER" -allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" archive
+          xcodebuild -project MyAgenda.xcodeproj -scheme MyAgenda -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MyAgenda.xcarchive" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Distribution" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" -allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" archive
           python3 -c 'import os,plistlib; plistlib.dump(dict(method="app-store-connect",destination="upload",signingStyle="automatic",teamID=os.environ["APPLE_TEAM_ID"],manageAppVersionAndBuildNumber=False),open(os.environ["RUNNER_TEMP"]+"/ExportOptions.plist","wb"))'
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/MyAgenda.xcarchive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
