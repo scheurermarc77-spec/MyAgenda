@@ -1,0 +1,49 @@
+name: MyAgenda TestFlight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: myagenda-testflight
+  cancel-in-progress: false
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 30
+    environment: testflight
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check configuration
+        run: |
+          set -euo pipefail
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then echo "::error::Missing secret $name"; exit 1; fi
+          done
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Prepare project
+        run: |
+          bash native/prepare-icon.sh
+          cd native
+          xcodegen generate
+      - name: Archive and upload with Apple automatic signing
+        working-directory: native
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          KEY="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          trap 'rm -f "$KEY"' EXIT
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY"
+          unset ASC_PRIVATE_KEY
+          BUILD_NUMBER="$((100000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))"
+          xcodebuild -version
+          xcodebuild -project MyAgenda.xcodeproj -scheme MyAgenda -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MyAgenda.xcarchive" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD_NUMBER" -allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" archive
+          python3 -c 'import os,plistlib; plistlib.dump(dict(method="app-store-connect",destination="upload",signingStyle="automatic",teamID=os.environ["APPLE_TEAM_ID"],manageAppVersionAndBuildNumber=False),open(os.environ["RUNNER_TEMP"]+"/ExportOptions.plist","wb"))'
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/MyAgenda.xcarchive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
