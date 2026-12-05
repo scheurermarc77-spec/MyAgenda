@@ -90,5 +90,5 @@ jobs:
           if ! command -v fastlane >/dev/null 2>&1; then
             brew install fastlane
           fi
-          fastlane pilot distribute --api_key_path "$API_KEY" --app_identifier ch.myagenda.personal --app_version "$APP_VERSION" --build_number "$BUILD_NUMBER" --distribute_external true --groups "MyAgenda Friends" --notify_external_testers true --skip_waiting_for_build_processing false --wait_processing_timeout_duration 1800 --changelog "Aktualisierte MyAgenda-Testversion. Bitte prüfe die Kalenderanzeige, Navigation und Terminbearbeitung im Alltag."
+          fastlane pilot distribute --api_key_path "$API_KEY" --app_identifier ch.myagenda.personal --app_platform ios --app_version "$APP_VERSION" --build_number "$BUILD_NUMBER" --distribute_external true --groups "MyAgenda Friends" --notify_external_testers true --skip_waiting_for_build_processing false --wait_processing_timeout_duration 1800 --changelog "Aktualisierte MyAgenda-Testversion. Bitte prüfe die Kalenderanzeige, Navigation und Terminbearbeitung im Alltag."
           echo "External distribution request completed. Apple beta review may still be pending."
