@@ -14,6 +14,8 @@ import UserNotifications
  @Published var error = ""
  @Published var remindersEnabled = UserDefaults.standard.object(forKey:"remindersEnabled") as? Bool ?? true
  private var reminderTask: Task<Void,Never>?
+ private var cachedStart: Date?
+ private var cachedEnd: Date?
  @Published var reminderStatus = ""
  @Published var anchor = Calendar.current.startOfDay(for: Date())
  @Published var placements: [String:String] = UserDefaults.standard.dictionary(forKey:"placements") as? [String:String] ?? [:]
@@ -24,15 +26,24 @@ import UserNotifications
    reload(refreshSources:true)
   } catch { self.error = error.localizedDescription }
  }
- func reload(refreshSources: Bool = false) {
+ func reload(refreshSources: Bool = false, updateReminders: Bool = true) {
   guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return }
   if refreshSources { store.refreshSourcesIfNecessary() }
   calendars = store.calendars(for: .event).sorted { $0.title < $1.title }
   let month = cal.dateInterval(of: .month, for: anchor)!.start
   let start = cal.date(byAdding:.day,value:-7,to:weekStart(month))!
   let end = cal.date(byAdding: .day, value: 80, to: start)!
+  cachedStart = start
+  cachedEnd = end
   events = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: calendars)).sorted { $0.startDate < $1.startDate }
-  scheduleReminders()
+  if updateReminders { scheduleReminders() }
+ }
+ func ensureCoverage(around date: Date) {
+  guard let start = cachedStart, let end = cachedEnd else { reload(updateReminders:false); return }
+  let margin: TimeInterval = 7 * 86400
+  if date.timeIntervalSince(start) < margin || end.timeIntervalSince(date) < margin {
+   reload(updateReminders:false)
+  }
  }
  func place(_ c: EKCalendar) -> String { placements[c.calendarIdentifier] ?? (["kalender","1:1 mit remo","sj_26_27_sl"].contains(c.title.lowercased()) ? "R" : "L") }
  func set(_ c: EKCalendar,_ p: String) { placements[c.calendarIdentifier] = p; UserDefaults.standard.set(placements, forKey:"placements"); scheduleReminders() }
@@ -105,7 +116,9 @@ import UserNotifications
  }
  func items(_ date: Date,_ side: String,_ query: String) -> [EKEvent] {
   let start = cal.startOfDay(for: date), end = cal.date(byAdding:.day,value:1,to:start)!
-  let source = query.isEmpty ? events : store.events(matching:store.predicateForEvents(withStart:start,end:end,calendars:calendars))
+  guard EKEventStore.authorizationStatus(for:.event) == .fullAccess else { return [] }
+  let covered = cachedStart.map { $0 <= start } == true && cachedEnd.map { $0 >= end } == true
+  let source = query.isEmpty && covered ? events : store.events(matching:store.predicateForEvents(withStart:start,end:end,calendars:calendars))
   return source.filter { $0.startDate < end && ($0.endDate > start || $0.startDate >= start) && place($0.calendar) == side && matchesQuery($0,query) }.sorted { a,b in a.isAllDay != b.isAllDay ? a.isAllDay : a.startDate < b.startDate }
  }
  func weekStart(_ date: Date) -> Date { let d = cal.startOfDay(for:date); return cal.date(byAdding:.day,value:-((cal.component(.weekday,from:d)+5)%7),to:d)! }
@@ -117,6 +130,14 @@ struct AgendaView: View {
  @State private var viewMode = 0
  @State private var navigationStart = Calendar.current.startOfDay(for:Date())
  @State private var scrollTarget: Date?
+ @State private var dailyFirst = Calendar.current.date(byAdding:.day,value:-35,to:Calendar.current.startOfDay(for:Date()))!
+ @State private var dailyLast = Calendar.current.date(byAdding:.day,value:35,to:Calendar.current.startOfDay(for:Date()))!
+ @State private var dailyPosition: Date? = Calendar.current.startOfDay(for:Date())
+ private var dailyDates: [Date] {
+  let count = model.cal.dateComponents([.day],from:dailyFirst,to:dailyLast).day ?? 0
+  return (0...max(0,count)).compactMap { model.cal.date(byAdding:.day,value:$0,to:dailyFirst) }
+ }
+ private var continuousDayMode: Bool { viewMode == 0 && searchTerm.isEmpty }
  private let navy = Color(red:0.09,green:0.21,blue:0.47)
  private let monthBlue = Color(red:0.22,green:0.49,blue:0.78)
  private let todayGreen = Color(red:0.03,green:0.49,blue:0.40)
@@ -146,6 +167,7 @@ struct AgendaView: View {
     if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).font(.footnote) }
     TextField("Termine suchen …",text:$query).textFieldStyle(.roundedBorder).padding(.horizontal)
     Button("Heute") { viewMode = 0; jump(to:Date()) }.font(.subheadline).frame(maxWidth:.infinity)
+    if continuousDayMode { continuousDayScroll } else {
     ScrollViewReader { proxy in
     ScrollView { LazyVStack(spacing:8) {
      if viewMode == 2 && searchTerm.isEmpty { monthGrid() }
@@ -160,6 +182,7 @@ struct AgendaView: View {
     }.padding(.horizontal,10) }
     .refreshable { model.reload(refreshSources:true) }
     .onChange(of:scrollTarget) { _,target in if let target { proxy.scrollTo(target,anchor:.top) } }
+    }
     }
    }
    .toolbar(.hidden,for:.navigationBar)
@@ -179,6 +202,42 @@ struct AgendaView: View {
    }
   }
  }
+ private var continuousDayScroll: some View {
+  ScrollView {
+   LazyVStack(spacing:8) {
+    ForEach(dailyDates,id:\.self) { date in daySection(date) }
+   }.scrollTargetLayout().padding(.horizontal,10)
+  }
+  .scrollPosition(id:$dailyPosition,anchor:.top)
+  .refreshable { model.reload(refreshSources:true) }
+  .onChange(of:dailyPosition) { _,position in
+   guard let date = position, date >= dailyFirst, date <= dailyLast else { return }
+   if let distance = model.cal.dateComponents([.day],from:dailyFirst,to:date).day, distance <= 8,
+      let earlier = model.cal.date(byAdding:.day,value:-35,to:dailyFirst) {
+    dailyFirst = earlier
+   }
+   if let distance = model.cal.dateComponents([.day],from:date,to:dailyLast).day, distance <= 8,
+      let later = model.cal.date(byAdding:.day,value:35,to:dailyLast) {
+    dailyLast = later
+   }
+   model.anchor = date
+   if date < navigationStart || date > navigationEnd { navigationStart = date }
+   model.ensureCoverage(around:date)
+  }
+ }
+ private func resetDailyWindow(around date:Date) {
+  if let first = model.cal.date(byAdding:.day,value:-35,to:date),
+     let last = model.cal.date(byAdding:.day,value:35,to:date) {
+   dailyFirst = first
+   dailyLast = last
+   dailyPosition = date
+  }
+ }
+ private func setViewMode(_ mode:Int) {
+  if mode == 0 { resetDailyWindow(around:model.anchor) }
+  viewMode = mode
+  pastExpanded = false
+ }
  func jump(to date:Date) {
   let day = model.cal.startOfDay(for:date)
   query = ""
@@ -186,6 +245,7 @@ struct AgendaView: View {
   model.anchor = day
   pastExpanded = false
   model.reload()
+  if viewMode == 0 { resetDailyWindow(around:day) }
   scrollTarget = day
  }
  func navigate(_ direction:Int) {
@@ -205,8 +265,8 @@ struct AgendaView: View {
    Text("MyAgenda").font(.system(size:21,weight:.bold)).lineLimit(1).minimumScaleFactor(0.7)
    Spacer(minLength:0)
    headerAction("＋") { createEvent(model.anchor) }.accessibilityLabel("Neuer Termin")
-   headerAction("Woche",selected:weekly) { viewMode = weekly ? 0 : 1; pastExpanded = false }
-   headerAction("Monat",selected:viewMode == 2) { viewMode = viewMode == 2 ? 0 : 2 }
+   headerAction("Woche",selected:weekly) { setViewMode(weekly ? 0 : 1) }
+   headerAction("Monat",selected:viewMode == 2) { setViewMode(viewMode == 2 ? 0 : 2) }
    headerAction("⚙ Einstellungen") { settings = true }
   }.foregroundStyle(.white).padding(10)
    .background(LinearGradient(colors:[Color.blue,navy],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:20))
@@ -256,6 +316,8 @@ struct AgendaView: View {
       if weekly || viewMode == 2 { viewMode = 0 }
       model.anchor = date
       model.reload()
+      if date < dailyFirst || date > dailyLast { resetDailyWindow(around:date) }
+      else { dailyPosition = date }
       scrollTarget = nil
       DispatchQueue.main.async { scrollTarget = date }
      } label: {
@@ -295,7 +357,7 @@ struct AgendaView: View {
   let first = model.cal.dateInterval(of:.month,for:model.anchor)!.start
   let base = model.weekStart(first)
   return VStack(spacing:4) {
-   HStack { Text(first.formatted(.dateTime.month(.wide).year().locale(Locale(identifier:"de_CH")))).font(.headline); Spacer(); Button("Fertig") { viewMode = 0 } }
+   HStack { Text(first.formatted(.dateTime.month(.wide).year().locale(Locale(identifier:"de_CH")))).font(.headline); Spacer(); Button("Fertig") { setViewMode(0) } }
    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:3),count:7),spacing:4) {
     ForEach(["Mo","Di","Mi","Do","Fr","Sa","So"],id:\.self) { label in Text(label).font(.caption2).foregroundStyle(.secondary) }
     ForEach(0..<42,id:\.self) { offset in
