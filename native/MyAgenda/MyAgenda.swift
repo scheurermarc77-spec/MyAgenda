@@ -21,11 +21,12 @@ import UserNotifications
  func start() async {
   do {
    guard try await store.requestFullAccessToEvents() else { error = "Bitte Kalenderzugriff in den Einstellungen erlauben."; return }
-   reload()
+   reload(refreshSources:true)
   } catch { self.error = error.localizedDescription }
  }
- func reload() {
+ func reload(refreshSources: Bool = false) {
   guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return }
+  if refreshSources { store.refreshSourcesIfNecessary() }
   calendars = store.calendars(for: .event).sorted { $0.title < $1.title }
   let month = cal.dateInterval(of: .month, for: anchor)!.start
   let start = cal.date(byAdding:.day,value:-7,to:weekStart(month))!
@@ -157,6 +158,7 @@ struct AgendaView: View {
       if !searchTerm.isEmpty && visibleDates.isEmpty { Text("Keine passenden Termine").foregroundStyle(.secondary).padding() }
      }
     }.padding(.horizontal,10) }
+    .refreshable { model.reload(refreshSources:true) }
     .onChange(of:scrollTarget) { _,target in if let target { proxy.scrollTo(target,anchor:.top) } }
     }
    }
@@ -165,8 +167,16 @@ struct AgendaView: View {
    .sheet(isPresented:$datePicker) { NavigationStack { DatePicker("Datum",selection:$selectedDate,displayedComponents:.date).datePickerStyle(.graphical).padding().navigationTitle("Datum auswählen").toolbar { Button("Fertig") { jump(to:selectedDate); datePicker = false } } } }
    .sheet(item:$edit,onDismiss:{model.reload()}) { item in EventEditor(store:model.store,event:item.event) }
    .task { await model.start() }
-   .onChange(of:phase) { _,value in if value == .active { model.reload() } }
-   .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged)) { _ in model.reload() }
+   .onChange(of:phase) { _,value in if value == .active && edit == nil { model.reload(refreshSources:true) } }
+   .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged).receive(on:RunLoop.main)) { _ in model.reload() }
+   .task(id: phase == .active && edit == nil) {
+    guard phase == .active && edit == nil else { return }
+    while !Task.isCancelled {
+     do { try await Task.sleep(for:.seconds(20)) } catch { return }
+     guard !Task.isCancelled else { return }
+     model.reload(refreshSources:true)
+    }
+   }
   }
  }
  func jump(to date:Date) {
