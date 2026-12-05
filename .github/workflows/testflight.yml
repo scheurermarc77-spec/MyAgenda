@@ -1,6 +1,10 @@
 name: MyAgenda TestFlight
 on:
   workflow_dispatch:
+  # Refresh the beta on the first day of every even-numbered month (UTC).
+  # Calendar intervals are 59–62 days, leaving a margin before TestFlight expiry.
+  schedule:
+    - cron: '17 5 1 2,4,6,8,10,12 *'
   push:
     branches: [main]
     paths:
