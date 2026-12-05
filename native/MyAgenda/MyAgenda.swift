@@ -257,7 +257,7 @@ struct AgendaView: View {
        .foregroundStyle(isToday || selected ? Color.white : Color.primary)
        .background(isToday ? todayGreen : selected ? monthBlue : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:10))
        .overlay { RoundedRectangle(cornerRadius:10).strokeBorder(Color.gray.opacity(0.25),lineWidth:1) }
-     }.buttonStyle(.plain).accessibilityLabel(date.formatted(date:.complete,time:.omitted))
+     }.buttonStyle(.plain).accessibilityLabel(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(Locale(identifier:"de_CH"))))
     }
    }
   }.padding(.horizontal,10)
@@ -285,7 +285,7 @@ struct AgendaView: View {
   let first = model.cal.dateInterval(of:.month,for:model.anchor)!.start
   let base = model.weekStart(first)
   return VStack(spacing:4) {
-   HStack { Text(first.formatted(.dateTime.month(.wide).year())).font(.headline); Spacer(); Button("Fertig") { viewMode = 0 } }
+   HStack { Text(first.formatted(.dateTime.month(.wide).year().locale(Locale(identifier:"de_CH")))).font(.headline); Spacer(); Button("Fertig") { viewMode = 0 } }
    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:3),count:7),spacing:4) {
     ForEach(["Mo","Di","Mi","Do","Fr","Sa","So"],id:\.self) { label in Text(label).font(.caption2).foregroundStyle(.secondary) }
     ForEach(0..<42,id:\.self) { offset in
@@ -298,14 +298,14 @@ struct AgendaView: View {
                     selected: selected,
                     inMonth: model.cal.isDate(date,equalTo:first,toGranularity:.month),
                     today: model.cal.isDateInToday(date))
-      }.buttonStyle(.plain).accessibilityLabel(date.formatted(date:.complete,time:.omitted)+", "+String(items.count)+" Termine")
+      }.buttonStyle(.plain).accessibilityLabel(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(Locale(identifier:"de_CH")))+", "+String(items.count)+" Termine")
     }
    }
   }.padding(8).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:10))
  }
  func daySection(_ date:Date) -> some View {
   VStack(alignment:.leading,spacing:4) {
-   HStack { Text(date.formatted(.dateTime.weekday(.wide).day().month().year())).font(.headline); Spacer(); Button { createEvent(date) } label: { Image(systemName:"plus.circle") }.accessibilityLabel("Termin an diesem Tag erstellen") }.padding(8).foregroundStyle(.white).background(model.cal.isDateInToday(date) ? Color.teal : Color.blue,in:RoundedRectangle(cornerRadius:9))
+   HStack { Text(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(Locale(identifier:"de_CH")))).font(.headline); Spacer(); Button { createEvent(date) } label: { Image(systemName:"plus.circle") }.accessibilityLabel("Termin an diesem Tag erstellen") }.padding(8).foregroundStyle(.white).background(model.cal.isDateInToday(date) ? Color.teal : Color.blue,in:RoundedRectangle(cornerRadius:9))
    HStack(alignment:.top,spacing:6) { column(date,"L"); column(date,"R") }
   }.id(date)
  }
