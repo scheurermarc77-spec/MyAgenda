@@ -21,7 +21,7 @@ concurrency:
 jobs:
   upload:
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 30
     environment: testflight
     env:
@@ -37,13 +37,17 @@ jobs:
           for name in ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY APPLE_TEAM_ID; do
             if [ -z "${!name}" ]; then echo "::error::Missing secret $name"; exit 1; fi
           done
-      - name: Select Xcode 26 or newer
+      - name: Verify Xcode 27 and iOS 27 SDK or newer
         run: |
           set -euo pipefail
-          XCODE="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)"
-          if [ -z "$XCODE" ]; then echo "::error::Xcode 26 not installed"; exit 1; fi
-          sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
+          XCODE_MAJOR="$(xcodebuild -version | awk 'NR==1 {split($2,a,"."); print a[1]}')"
+          SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS SDK: $SDK"
+          if [[ ! "$XCODE_MAJOR" =~ ^[0-9]+$ ]] || (( XCODE_MAJOR < 27 )) || [[ ! "$SDK" =~ ^[0-9]+([.][0-9]+)*$ ]] || (( ${SDK%%.*} < 27 )); then
+            echo "::error::Xcode 27 and iOS 27 SDK or newer required"
+            exit 1
+          fi
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Prepare project
