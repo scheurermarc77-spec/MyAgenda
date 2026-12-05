@@ -16,6 +16,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_CFBundleDisplayName: MyAgenda
         INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: "MyAgenda benötigt Kalenderzugriff, um deine Termine lokal anzuzeigen und zu bearbeiten."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
