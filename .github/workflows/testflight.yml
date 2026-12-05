@@ -22,7 +22,7 @@ jobs:
   upload:
     if: github.ref == 'refs/heads/main'
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 65
     environment: testflight
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -73,3 +73,22 @@ jobs:
           python3 -c 'import os,plistlib; p=os.environ["RUNNER_TEMP"]+"/MyAgenda.xcarchive/Products/Applications/MyAgenda.app/Info.plist"; assert plistlib.load(open(p,"rb")).get("ITSAppUsesNonExemptEncryption") is False, "Missing or invalid encryption compliance setting"'
           echo "Unsigned archive completed; starting distribution signing and upload"
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/MyAgenda.xcarchive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - name: Distribute uploaded build to MyAgenda Friends
+        shell: bash
+        env:
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          FASTLANE_OPT_OUT_USAGE: "1"
+        run: |
+          set -euo pipefail
+          umask 077
+          API_KEY="$(mktemp "$RUNNER_TEMP/myagenda-asc.XXXXXXXX")"
+          trap 'rm -f "$API_KEY"' EXIT
+          python3 -c 'import json,os,sys; json.dump(dict(key_id=os.environ["ASC_KEY_ID"],issuer_id=os.environ["ASC_ISSUER_ID"],key=os.environ["ASC_PRIVATE_KEY"],in_house=False),open(sys.argv[1],"w"))' "$API_KEY"
+          unset ASC_PRIVATE_KEY
+          BUILD_NUMBER="$((100000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))"
+          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$RUNNER_TEMP/MyAgenda.xcarchive/Products/Applications/MyAgenda.app/Info.plist")"
+          if ! command -v fastlane >/dev/null 2>&1; then
+            brew install fastlane
+          fi
+          fastlane pilot distribute --api_key_path "$API_KEY" --app_identifier ch.myagenda.personal --app_version "$APP_VERSION" --build_number "$BUILD_NUMBER" --distribute_external true --groups "MyAgenda Friends" --notify_external_testers true --skip_waiting_for_build_processing false --wait_processing_timeout_duration 1800 --changelog "Aktualisierte MyAgenda-Testversion. Bitte prüfe die Kalenderanzeige, Navigation und Terminbearbeitung im Alltag."
+          echo "External distribution request completed. Apple beta review may still be pending."
