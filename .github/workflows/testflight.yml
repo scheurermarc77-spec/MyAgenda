@@ -1,6 +1,14 @@
 name: MyAgenda TestFlight
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'native/MyAgenda/**'
+      - 'native/project.yml'
+      - 'native/prepare-icon.sh'
+      - 'apple-touch-icon.png'
+      - '.github/workflows/testflight.yml'
 permissions:
   contents: read
 concurrency:
@@ -54,5 +62,6 @@ jobs:
           xcodebuild -version
           xcodebuild -project MyAgenda.xcodeproj -scheme MyAgenda -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MyAgenda.xcarchive" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" -allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" archive
           python3 -c 'import os,plistlib; plistlib.dump(dict(method="app-store-connect",destination="upload",signingStyle="automatic",teamID=os.environ["APPLE_TEAM_ID"],manageAppVersionAndBuildNumber=False),open(os.environ["RUNNER_TEMP"]+"/ExportOptions.plist","wb"))'
+          python3 -c 'import os,plistlib; p=os.environ["RUNNER_TEMP"]+"/MyAgenda.xcarchive/Products/Applications/MyAgenda.app/Info.plist"; assert plistlib.load(open(p,"rb")).get("ITSAppUsesNonExemptEncryption") is False, "Missing or invalid encryption compliance setting"'
           echo "Unsigned archive completed; starting distribution signing and upload"
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/MyAgenda.xcarchive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
