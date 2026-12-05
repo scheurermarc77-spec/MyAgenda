@@ -292,13 +292,13 @@ struct AgendaView: View {
      let date = model.cal.date(byAdding:.day,value:offset,to:base)!
      let items = model.items(date,"L",query) + model.items(date,"R",query)
      let selected = model.cal.isDate(date,inSameDayAs:model.anchor)
-     Button { jump(to:date) } label: {
-      VStack(spacing:3) {
-       Text(String(model.cal.component(.day,from:date))).font(.caption).fontWeight(selected ? .bold : .regular)
-       HStack(spacing:2) { ForEach(Array(items.prefix(4).enumerated()),id:\.offset) { _,event in Circle().fill(Color(cgColor:event.calendar.cgColor)).frame(width:4,height:4) } }.frame(height:5)
-      }.frame(maxWidth:.infinity,minHeight:35).foregroundStyle(selected ? Color.white : model.cal.isDate(date,equalTo:first,toGranularity:.month) ? Color.primary : Color.secondary)
-       .background(selected ? Color.blue : model.cal.isDateInToday(date) ? Color.teal.opacity(0.2) : Color.clear,in:RoundedRectangle(cornerRadius:6))
-     }.buttonStyle(.plain).accessibilityLabel(date.formatted(date:.complete,time:.omitted)+", "+String(items.count)+" Termine")
+      Button { jump(to:date) } label: {
+       MonthDayCell(day: model.cal.component(.day,from:date),
+                    colors: items.prefix(4).map { Color(cgColor:$0.calendar.cgColor) },
+                    selected: selected,
+                    inMonth: model.cal.isDate(date,equalTo:first,toGranularity:.month),
+                    today: model.cal.isDateInToday(date))
+      }.buttonStyle(.plain).accessibilityLabel(date.formatted(date:.complete,time:.omitted)+", "+String(items.count)+" Termine")
     }
    }
   }.padding(8).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:10))
@@ -318,6 +318,37 @@ struct AgendaView: View {
    if !allDay.isEmpty && !timed.isEmpty { Rectangle().fill(Color.red.opacity(0.9)).frame(height:2).padding(.vertical,3) }
    ForEach(Array(timed.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)}) }
   }.frame(maxWidth:.infinity,alignment:.topLeading)
+ }
+}
+private struct MonthDayCell: View {
+ let day: Int
+ let colors: [Color]
+ let selected: Bool
+ let inMonth: Bool
+ let today: Bool
+ private var textColor: Color {
+  if selected { return .white }
+  return inMonth ? .primary : .secondary
+ }
+ private var fillColor: Color {
+  if selected { return .blue }
+  return today ? Color.teal.opacity(0.2) : .clear
+ }
+ private var dots: some View {
+  HStack(spacing:2) {
+   ForEach(colors.indices,id:\.self) { index in
+    Circle().fill(colors[index]).frame(width:4,height:4)
+   }
+  }.frame(height:5)
+ }
+ var body: some View {
+  VStack(spacing:3) {
+   Text(String(day)).font(.caption).fontWeight(selected ? .bold : .regular)
+   dots
+  }
+  .frame(maxWidth:.infinity,minHeight:35)
+  .foregroundStyle(textColor)
+  .background(fillColor,in:RoundedRectangle(cornerRadius:6))
  }
 }
 struct EventCard: View {
