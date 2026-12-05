@@ -195,8 +195,8 @@ struct AgendaView: View {
    Text("MyAgenda").font(.system(size:21,weight:.bold)).lineLimit(1).minimumScaleFactor(0.7)
    Spacer(minLength:0)
    headerAction("＋") { createEvent(model.anchor) }.accessibilityLabel("Neuer Termin")
-   headerAction("Monat",selected:viewMode == 2) { viewMode = viewMode == 2 ? 0 : 2 }
    headerAction("Woche",selected:weekly) { viewMode = weekly ? 0 : 1; pastExpanded = false }
+   headerAction("Monat",selected:viewMode == 2) { viewMode = viewMode == 2 ? 0 : 2 }
    headerAction("⚙ Einstellungen") { settings = true }
   }.foregroundStyle(.white).padding(10)
    .background(LinearGradient(colors:[Color.blue,navy],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:20))
