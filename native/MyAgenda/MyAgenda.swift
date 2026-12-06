@@ -157,6 +157,7 @@ struct AgendaView: View {
   return (0..<(viewMode == 2 ? 1 : weekly ? 7 : 30)).compactMap { model.cal.date(byAdding:.day,value:$0,to:base) }
  }
  @State private var edit: EditItem?
+ @State private var noteItem: EditItem?
  @State private var selectedDate = Date()
  @State private var datePicker = false
  var body: some View {
@@ -189,11 +190,12 @@ struct AgendaView: View {
    .sheet(isPresented:$settings) { NavigationStack { List { Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
    .sheet(isPresented:$datePicker) { NavigationStack { DatePicker("Datum",selection:$selectedDate,displayedComponents:.date).datePickerStyle(.graphical).padding().navigationTitle("Datum auswählen").toolbar { Button("Fertig") { jump(to:selectedDate); datePicker = false } } } }
    .sheet(item:$edit,onDismiss:{model.reload()}) { item in EventEditor(store:model.store,event:item.event) }
+   .sheet(item:$noteItem,onDismiss:{model.reload()}) { item in EventNotes(store:model.store,event:item.event) }
    .task { await model.start() }
-   .onChange(of:phase) { _,value in if value == .active && edit == nil { model.reload(refreshSources:true) } }
+   .onChange(of:phase) { _,value in if value == .active && edit == nil && noteItem == nil { model.reload(refreshSources:true) } }
    .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged).receive(on:RunLoop.main)) { _ in model.reload() }
-   .task(id: phase == .active && edit == nil) {
-    guard phase == .active && edit == nil else { return }
+   .task(id: phase == .active && edit == nil && noteItem == nil) {
+    guard phase == .active && edit == nil && noteItem == nil else { return }
     while !Task.isCancelled {
      do { try await Task.sleep(for:.seconds(20)) } catch { return }
      guard !Task.isCancelled else { return }
@@ -386,9 +388,9 @@ struct AgendaView: View {
   let allDay = items.filter(\.isAllDay)
   let timed = items.filter { !$0.isAllDay }
   return VStack(spacing:4) {
-   ForEach(Array(allDay.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)}) }
+   ForEach(Array(allDay.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)},onNotes:{noteItem = EditItem(event:event)}) }
    if !allDay.isEmpty && !timed.isEmpty { Rectangle().fill(Color.red.opacity(0.9)).frame(height:2).padding(.vertical,3) }
-   ForEach(Array(timed.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)}) }
+   ForEach(Array(timed.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)},onNotes:{noteItem = EditItem(event:event)}) }
   }.frame(maxWidth:.infinity,alignment:.topLeading)
  }
 }
@@ -427,6 +429,7 @@ struct EventCard: View {
  let event: EKEvent
  let compact: Bool
  let onEdit: () -> Void
+ let onNotes: () -> Void
  @State private var expanded = false
  var body: some View {
   TimelineView(.periodic(from:.now,by:30)) { context in
@@ -439,12 +442,85 @@ struct EventCard: View {
     if (!compact || expanded),let location = event.location,!location.isEmpty { Label(location,systemImage:"mappin").font(.caption2) }
     if compact && expanded && !event.isAllDay { Text(event.endDate.formatted(date:.omitted,time:.shortened)).font(.caption2) }
     if live && !compact { Text("Läuft jetzt").font(.caption2).foregroundStyle(.orange) }
-    if (!compact || expanded) && event.calendar.allowsContentModifications { Button(action:onEdit) { Image(systemName:"pencil").font(.caption2) }.frame(maxWidth:.infinity,alignment:.trailing) }
+    HStack {
+     if let notes = event.notes, !notes.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { Image(systemName:"note.text").font(.caption2).accessibilityLabel("Notizen vorhanden") }
+     Spacer(minLength:0)
+     if compact { Button { expanded.toggle() } label: { Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2) }.buttonStyle(.plain).accessibilityLabel("Termindetails") }
+     if event.calendar.allowsContentModifications { Button(action:onEdit) { Image(systemName:"pencil").font(.caption2) }.buttonStyle(.plain).accessibilityLabel("Termin bearbeiten") }
+    }
    }.padding(6).frame(maxWidth:.infinity,alignment:.leading)
     .foregroundStyle(past ? Color.secondary : Color.primary)
     .background(live ? Color.orange.opacity(0.15) : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:7))
     .overlay(alignment:.leading) { RoundedRectangle(cornerRadius:2).fill(past ? Color.gray.opacity(0.4) : Color(cgColor:event.calendar.cgColor)).frame(width:3) }
-    .contentShape(Rectangle()).onTapGesture { if compact { expanded.toggle() } }
+    .contentShape(Rectangle()).onTapGesture(perform:onNotes)
+  }
+ }
+}
+private struct EventNotes: View {
+ let store: EKEventStore
+ let event: EKEvent
+ @Environment(\.dismiss) private var dismiss
+ @State private var draft: String
+ @State private var savedNotes: String
+ @State private var error = ""
+ @State private var confirmDiscard = false
+ init(store: EKEventStore, event: EKEvent) {
+  self.store = store
+  self.event = event
+  let notes = event.notes ?? ""
+  _draft = State(initialValue:notes)
+  _savedNotes = State(initialValue:notes)
+ }
+ private var writable: Bool { event.calendar.allowsContentModifications }
+ var body: some View {
+  NavigationStack {
+   VStack(alignment:.leading,spacing:12) {
+    Text(event.title ?? "Ohne Titel").font(.headline)
+    Text(event.startDate.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(Locale(identifier:"de_CH")))).font(.subheadline).foregroundStyle(.secondary)
+    if !event.isAllDay {
+     Text(event.startDate.formatted(date:.omitted,time:.shortened)+" – "+event.endDate.formatted(date:.omitted,time:.shortened)).font(.subheadline).foregroundStyle(.secondary)
+    }
+    if !writable { Label("Dieser Kalender erlaubt keine Änderungen.",systemImage:"lock").font(.footnote).foregroundStyle(.secondary) }
+    ZStack(alignment:.topLeading) {
+     if draft.isEmpty { Text(writable ? "Notizen zum Termin eingeben …" : "Keine Notizen vorhanden").foregroundStyle(.secondary).padding(10).allowsHitTesting(false) }
+     TextEditor(text:$draft).scrollContentBackground(.hidden).padding(4).disabled(!writable)
+    }.background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:10))
+    if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.red) }
+    Text("Notizen werden im Kalendertermin gespeichert. Bei geteilten Kalendern können berechtigte Personen sie sehen.").font(.caption).foregroundStyle(.secondary)
+   }.padding().navigationTitle("Notizen").navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+     ToolbarItem(placement:.cancellationAction) { Button(draft == savedNotes ? "Schliessen" : "Abbrechen") { if draft == savedNotes { dismiss() } else { confirmDiscard = true } } }
+     if writable { ToolbarItem(placement:.confirmationAction) { Button("Speichern") { save() }.disabled(draft == savedNotes) } }
+    }
+    .confirmationDialog("Änderungen verwerfen?",isPresented:$confirmDiscard,titleVisibility:.visible) {
+     Button("Verwerfen",role:.destructive) { dismiss() }
+     Button("Weiter bearbeiten",role:.cancel) {}
+    }
+  }.interactiveDismissDisabled(draft != savedNotes)
+ }
+ private func save() {
+  guard writable else { return }
+  let start = event.startDate!
+  let end = event.endDate!
+  let calendar = event.calendar!
+  let identifier = event.calendarItemIdentifier
+  let predicate = store.predicateForEvents(withStart:start.addingTimeInterval(-1),end:max(end,start.addingTimeInterval(1)),calendars:[calendar])
+  guard let current = store.events(matching:predicate).first(where: { $0.calendarItemIdentifier == identifier && $0.startDate == start }) else {
+   error = "Der Termin wurde geändert oder gelöscht. Bitte öffne ihn erneut."
+   return
+  }
+  guard (current.notes ?? "") == savedNotes else {
+   error = "Die Notizen wurden zwischenzeitlich geändert. Bitte kopiere deinen Text und öffne den Termin erneut."
+   return
+  }
+  current.notes = draft.isEmpty ? nil : draft
+  do {
+   try store.save(current,span:.thisEvent,commit:true)
+   savedNotes = draft
+   dismiss()
+  } catch {
+   current.notes = savedNotes.isEmpty ? nil : savedNotes
+   self.error = error.localizedDescription
   }
  }
 }
