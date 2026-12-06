@@ -1,6 +1,8 @@
 import SwiftUI
 import EventKit
 import EventKitUI
+import CoreLocation
+import MapKit
 import UserNotifications
 
 @main struct MyAgendaApp: App {
@@ -463,6 +465,7 @@ private struct EventNotes: View {
  @Environment(\.openURL) private var openURL
  @State private var showNavigation = false
  @State private var navigationError = false
+ @State private var hereAddressCopied = false
  @State private var draft: String
  @State private var savedNotes: String
  @State private var error = ""
@@ -507,14 +510,42 @@ private struct EventNotes: View {
      Button("Apple Karten") { navigateWith("https://maps.apple.com/",[URLQueryItem(name:"daddr",value:destination)]) }
      Button("Google Maps") { navigateWith("https://www.google.com/maps/dir/",[URLQueryItem(name:"api",value:"1"),URLQueryItem(name:"destination",value:destination),URLQueryItem(name:"dir_action",value:"navigate")]) }
      Button("Waze") { navigateWith("https://waze.com/ul",[URLQueryItem(name:"q",value:destination),URLQueryItem(name:"navigate",value:"yes")]) }
+     Button("HERE WeGo") { Task { await navigateHere() } }
      Button("Abbrechen",role:.cancel) {}
     } message: { Text(destination) }
     .alert("Navigation konnte nicht geöffnet werden",isPresented:$navigationError) { Button("OK",role:.cancel) {} }
+    .alert("Ziel nicht eindeutig gefunden",isPresented:$hereAddressCopied) {
+     Button("HERE WeGo öffnen") { navigateWith("https://wego.here.com/",[]) }
+     Button("Abbrechen",role:.cancel) {}
+    } message: { Text("Der Terminort wurde kopiert. Du kannst ihn in HERE WeGo ins Suchfeld einfügen.") }
     .confirmationDialog("Änderungen verwerfen?",isPresented:$confirmDiscard,titleVisibility:.visible) {
      Button("Verwerfen",role:.destructive) { dismiss() }
      Button("Weiter bearbeiten",role:.cancel) {}
     }
   }.interactiveDismissDisabled(draft != savedNotes)
+ }
+ @MainActor private func navigateHere() async {
+  guard !destination.isEmpty else { return }
+  var coordinate: CLLocationCoordinate2D?
+  if let location = event.structuredLocation?.geoLocation {
+   coordinate = location.coordinate
+  } else {
+   let request = MKLocalSearch.Request()
+   request.naturalLanguageQuery = destination
+   do {
+    let response = try await MKLocalSearch(request:request).start()
+    if response.mapItems.count == 1 {
+     coordinate = response.mapItems.first?.placemark.coordinate
+    }
+   } catch {}
+  }
+  guard let coordinate, CLLocationCoordinate2DIsValid(coordinate) else {
+   UIPasteboard.general.string = destination
+   hereAddressCopied = true
+   return
+  }
+  let base = "https://share.here.com/r/mylocation/\(coordinate.latitude),\(coordinate.longitude)"
+  navigateWith(base,[URLQueryItem(name:"m",value:"d")])
  }
  private func navigateWith(_ base:String,_ items:[URLQueryItem]) {
   guard !destination.isEmpty, var components = URLComponents(string:base) else { return }
