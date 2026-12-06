@@ -460,6 +460,9 @@ private struct EventNotes: View {
  let store: EKEventStore
  let event: EKEvent
  @Environment(\.dismiss) private var dismiss
+ @Environment(\.openURL) private var openURL
+ @State private var showNavigation = false
+ @State private var navigationError = false
  @State private var draft: String
  @State private var savedNotes: String
  @State private var error = ""
@@ -472,6 +475,7 @@ private struct EventNotes: View {
   _savedNotes = State(initialValue:notes)
  }
  private var writable: Bool { event.calendar.allowsContentModifications }
+ private var destination: String { (event.location ?? "").trimmingCharacters(in:.whitespacesAndNewlines) }
  var body: some View {
   NavigationStack {
    VStack(alignment:.leading,spacing:12) {
@@ -480,6 +484,13 @@ private struct EventNotes: View {
     if !event.isAllDay {
      Text(event.startDate.formatted(date:.omitted,time:.shortened)+" – "+event.endDate.formatted(date:.omitted,time:.shortened)).font(.subheadline).foregroundStyle(.secondary)
     }
+    if !destination.isEmpty {
+     Text(destination).font(.subheadline).foregroundStyle(.secondary)
+    }
+    Button { showNavigation = true } label: {
+     Label("Navigieren",systemImage:"location.fill").frame(maxWidth:.infinity)
+    }.buttonStyle(.borderedProminent).disabled(destination.isEmpty)
+    if destination.isEmpty { Text("Kein Ort im Termin hinterlegt.").font(.caption).foregroundStyle(.secondary) }
     if !writable { Label("Dieser Kalender erlaubt keine Änderungen.",systemImage:"lock").font(.footnote).foregroundStyle(.secondary) }
     ZStack(alignment:.topLeading) {
      if draft.isEmpty { Text(writable ? "Notizen zum Termin eingeben …" : "Keine Notizen vorhanden").foregroundStyle(.secondary).padding(10).allowsHitTesting(false) }
@@ -492,11 +503,24 @@ private struct EventNotes: View {
      ToolbarItem(placement:.cancellationAction) { Button(draft == savedNotes ? "Schliessen" : "Abbrechen") { if draft == savedNotes { dismiss() } else { confirmDiscard = true } } }
      if writable { ToolbarItem(placement:.confirmationAction) { Button("Speichern") { save() }.disabled(draft == savedNotes) } }
     }
+    .confirmationDialog("Mit welcher App navigieren?",isPresented:$showNavigation,titleVisibility:.visible) {
+     Button("Apple Karten") { navigateWith("https://maps.apple.com/",[URLQueryItem(name:"daddr",value:destination)]) }
+     Button("Google Maps") { navigateWith("https://www.google.com/maps/dir/",[URLQueryItem(name:"api",value:"1"),URLQueryItem(name:"destination",value:destination),URLQueryItem(name:"dir_action",value:"navigate")]) }
+     Button("Waze") { navigateWith("https://waze.com/ul",[URLQueryItem(name:"q",value:destination),URLQueryItem(name:"navigate",value:"yes")]) }
+     Button("Abbrechen",role:.cancel) {}
+    } message: { Text(destination) }
+    .alert("Navigation konnte nicht geöffnet werden",isPresented:$navigationError) { Button("OK",role:.cancel) {} }
     .confirmationDialog("Änderungen verwerfen?",isPresented:$confirmDiscard,titleVisibility:.visible) {
      Button("Verwerfen",role:.destructive) { dismiss() }
      Button("Weiter bearbeiten",role:.cancel) {}
     }
   }.interactiveDismissDisabled(draft != savedNotes)
+ }
+ private func navigateWith(_ base:String,_ items:[URLQueryItem]) {
+  guard !destination.isEmpty, var components = URLComponents(string:base) else { return }
+  components.queryItems = items
+  guard let url = components.url else { navigationError = true; return }
+  openURL(url) { accepted in if !accepted { navigationError = true } }
  }
  private func save() {
   guard writable else { return }
