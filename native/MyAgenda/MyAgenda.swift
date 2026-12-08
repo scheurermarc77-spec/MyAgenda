@@ -132,7 +132,7 @@ private struct HeaderCalendar: View {
 
  var body: some View {
   VStack(spacing:0) {
-   Color.red.frame(height:5)
+   Color(red:0.75,green:0.12,blue:0.19).frame(height:8)
    Text(day.formatted())
     .font(.system(size:13,weight:.bold).monospacedDigit())
     .foregroundStyle(Color(red:0.08,green:0.16,blue:0.32))
@@ -142,11 +142,22 @@ private struct HeaderCalendar: View {
   }
   .frame(width:26,height:26)
   .clipShape(RoundedRectangle(cornerRadius:5))
+  .overlay(alignment:.top) {
+   HStack(spacing:8) {
+    ForEach(0..<2) { _ in
+     Capsule()
+      .fill(Color(white:0.95))
+      .frame(width:3,height:7)
+      .shadow(color:.black.opacity(0.5),radius:0.5,y:1)
+    }
+   }
+   .offset(y:-2)
+  }
   .accessibilityHidden(true)
   .task {
    while !Task.isCancelled {
     do {
-     try await Task.sleep(for:.milliseconds(500))
+     try await Task.sleep(for:.seconds(1))
     } catch {
      return
     }
