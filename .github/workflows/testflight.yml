@@ -90,5 +90,14 @@ jobs:
           if ! command -v fastlane >/dev/null 2>&1; then
             brew install fastlane
           fi
-          fastlane pilot distribute --api_key_path "$API_KEY" --app_identifier ch.myagenda.personal --app_platform ios --app_version "$APP_VERSION" --build_number "$BUILD_NUMBER" --distribute_external true --groups "MyAgenda Friends" --notify_external_testers true --skip_waiting_for_build_processing false --wait_processing_timeout_duration 1800 --changelog "Aktualisierte MyAgenda-Testversion. Bitte prüfe die Kalenderanzeige, Navigation und Terminbearbeitung im Alltag."
+          for attempt in {1..30}; do
+            if fastlane pilot distribute --api_key_path "$API_KEY" --app_identifier ch.myagenda.personal --app_platform ios --app_version "$APP_VERSION" --build_number "$BUILD_NUMBER" --distribute_external true --groups "MyAgenda Friends" --notify_external_testers true --skip_waiting_for_build_processing false --wait_processing_timeout_duration 1800 --changelog "Aktualisierte MyAgenda-Testversion. Bitte prüfe die Kalenderanzeige, Navigation und Terminbearbeitung im Alltag." 2>&1 | tee "$RUNNER_TEMP/pilot-distribute.log"; then
+              break
+            fi
+            if (( attempt == 30 )) || ! grep -Fq "No build to distribute" "$RUNNER_TEMP/pilot-distribute.log"; then
+              exit 1
+            fi
+            echo "Waiting for build $BUILD_NUMBER to appear in App Store Connect"
+            sleep 60
+          done
           echo "External distribution request completed. Apple beta review may still be pending."
