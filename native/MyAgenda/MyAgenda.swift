@@ -126,6 +126,38 @@ import UserNotifications
  func weekStart(_ date: Date) -> Date { let d = cal.startOfDay(for:date); return cal.date(byAdding:.day,value:-((cal.component(.weekday,from:d)+5)%7),to:d)! }
  func move(_ days: Int) { anchor = cal.date(byAdding:.day,value:days,to:anchor)!; reload() }
 }
+private struct HeaderCalendar: View {
+ @Environment(\.accessibilityReduceMotion) private var reduceMotion
+ @State private var day = 1
+
+ var body: some View {
+  VStack(spacing:0) {
+   Color.red.frame(height:5)
+   Text(day.formatted())
+    .font(.system(size:13,weight:.bold).monospacedDigit())
+    .foregroundStyle(Color(red:0.08,green:0.16,blue:0.32))
+    .contentTransition(.numericText(countsDown:false))
+    .frame(maxWidth:.infinity,maxHeight:.infinity)
+    .background(.white)
+  }
+  .frame(width:26,height:26)
+  .clipShape(RoundedRectangle(cornerRadius:5))
+  .accessibilityHidden(true)
+  .task {
+   while !Task.isCancelled {
+    do {
+     try await Task.sleep(for:.milliseconds(500))
+    } catch {
+     return
+    }
+    withAnimation(reduceMotion ? nil : .easeInOut(duration:0.18)) {
+     day = day % 31 + 1
+    }
+   }
+  }
+ }
+}
+
 struct AgendaView: View {
  @EnvironmentObject var model: AgendaModel
  @Environment(\.scenePhase) var phase
@@ -273,6 +305,7 @@ struct AgendaView: View {
  }
  var headerBar: some View {
   HStack(spacing:4) {
+   HeaderCalendar()
    Text("MyAgenda").font(.system(size:21,weight:.bold)).lineLimit(1).minimumScaleFactor(0.7)
    Spacer(minLength:0)
    headerAction("＋") { createEvent(model.anchor) }.accessibilityLabel("Neuer Termin")
