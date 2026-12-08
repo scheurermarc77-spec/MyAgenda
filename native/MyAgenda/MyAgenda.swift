@@ -169,7 +169,13 @@ struct AgendaView: View {
     if searchTerm.isEmpty { calendarNavigation }
     if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).font(.footnote) }
     TextField("Termine suchen …",text:$query).textFieldStyle(.roundedBorder).padding(.horizontal)
-    Button("Heute") { viewMode = 0; jump(to:Date()) }.font(.subheadline).frame(maxWidth:.infinity)
+    Button { viewMode = 0; jump(to:Date()) } label: {
+     Label("Heute", systemImage: "calendar").font(.headline.weight(.semibold))
+      .padding(.horizontal, 24).frame(minHeight: 44)
+    }
+    .buttonStyle(.borderedProminent)
+    .clipShape(Capsule())
+    .frame(maxWidth: .infinity)
     if continuousDayMode { continuousDayScroll } else {
     ScrollViewReader { proxy in
     ScrollView { LazyVStack(spacing:8) {
