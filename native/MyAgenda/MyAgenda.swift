@@ -170,10 +170,11 @@ struct AgendaView: View {
     if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).font(.footnote) }
     TextField("Termine suchen …",text:$query).textFieldStyle(.roundedBorder).padding(.horizontal)
     Button { viewMode = 0; jump(to:Date()) } label: {
-     Label("Heute", systemImage: "calendar").font(.headline.weight(.semibold))
-      .padding(.horizontal, 24).frame(minHeight: 44)
+     Label("Heute", systemImage: "calendar").font(.subheadline.weight(.medium))
+      .padding(.horizontal, 16)
     }
     .buttonStyle(.borderedProminent)
+    .controlSize(.regular)
     .clipShape(Capsule())
     .frame(maxWidth: .infinity)
     if continuousDayMode { continuousDayScroll } else {
