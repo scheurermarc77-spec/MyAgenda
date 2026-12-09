@@ -241,11 +241,15 @@ struct AgendaView: View {
    .toolbar(.hidden,for:.navigationBar)
    .sheet(isPresented:$settings) { NavigationStack { List { Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
    .sheet(isPresented:$datePicker) { NavigationStack { DatePicker("Datum",selection:$selectedDate,displayedComponents:.date).datePickerStyle(.graphical).padding().navigationTitle("Datum auswählen").toolbar { Button("Fertig") { jump(to:selectedDate); datePicker = false } } } }
-   .sheet(item:$edit,onDismiss:{model.reload()}) { item in EventEditor(store:model.store,event:item.event) }
+   .sheet(item:$edit,onDismiss:{model.reload(refreshSources:true)}) { item in
+    EventEditor(store:model.store,event:item.event,onFinish:{ edit = nil })
+   }
    .sheet(item:$noteItem,onDismiss:{model.reload()}) { item in EventNotes(store:model.store,event:item.event) }
    .task { await model.start() }
    .onChange(of:phase) { _,value in if value == .active && edit == nil && noteItem == nil { model.reload(refreshSources:true) } }
-   .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged).receive(on:RunLoop.main)) { _ in model.reload() }
+   .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged).receive(on:RunLoop.main)) { _ in
+    if edit == nil && noteItem == nil { model.reload() }
+   }
    .task(id: phase == .active && edit == nil && noteItem == nil) {
     guard phase == .active && edit == nil && noteItem == nil else { return }
     while !Task.isCancelled {
@@ -634,9 +638,26 @@ struct EditItem: Identifiable { let id = UUID(); let event:EKEvent }
 struct EventEditor: UIViewControllerRepresentable {
  let store: EKEventStore
  let event: EKEvent
- @Environment(\.dismiss) var dismiss
- func makeUIViewController(context:Context) -> EKEventEditViewController { let vc = EKEventEditViewController(); vc.eventStore = store; vc.event = event; vc.editViewDelegate = context.coordinator; return vc }
- func updateUIViewController(_ vc:EKEventEditViewController,context:Context) {}
- func makeCoordinator() -> Coordinator { Coordinator(self) }
- class Coordinator:NSObject,EKEventEditViewDelegate { let parent:EventEditor; init(_ parent:EventEditor){self.parent=parent}; func eventEditViewController(_ controller:EKEventEditViewController,didCompleteWith action:EKEventEditViewAction){parent.dismiss()} }
+ let onFinish: () -> Void
+ func makeUIViewController(context:Context) -> EKEventEditViewController {
+  let vc = EKEventEditViewController()
+  vc.eventStore = store
+  vc.event = event
+  vc.editViewDelegate = context.coordinator
+  return vc
+ }
+ func updateUIViewController(_ vc:EKEventEditViewController,context:Context) {
+  context.coordinator.onFinish = onFinish
+ }
+ func makeCoordinator() -> Coordinator { Coordinator(onFinish:onFinish) }
+ class Coordinator:NSObject,EKEventEditViewDelegate {
+  var onFinish: () -> Void
+  private var finished = false
+  init(onFinish:@escaping () -> Void) { self.onFinish = onFinish }
+  func eventEditViewController(_ controller:EKEventEditViewController,didCompleteWith action:EKEventEditViewAction) {
+   guard !finished else { return }
+   finished = true
+   DispatchQueue.main.async { self.onFinish() }
+  }
+ }
 }
