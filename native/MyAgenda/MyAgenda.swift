@@ -176,6 +176,8 @@ struct AgendaView: View {
  @State private var viewMode = 0
  @State private var navigationStart = Calendar.current.startOfDay(for:Date())
  @State private var scrollTarget: Date?
+ @State private var dailyScrollGeneration = 0
+ @State private var restoringToday = false
  @State private var dailyFirst = Calendar.current.date(byAdding:.day,value:-35,to:Calendar.current.startOfDay(for:Date()))!
  @State private var dailyLast = Calendar.current.date(byAdding:.day,value:35,to:Calendar.current.startOfDay(for:Date()))!
  @State private var dailyPosition: Date? = Calendar.current.startOfDay(for:Date())
@@ -233,7 +235,7 @@ struct AgendaView: View {
     if padelActive && padelShortcutEnabled {
      Text("Padel-Termine · nächste 12 Monate").font(.subheadline.weight(.semibold))
     }
-    Button { viewMode = 0; jump(to:Date()) } label: {
+    Button { returnToToday() } label: {
      Label("Heute", systemImage: "calendar").font(.subheadline.weight(.medium))
       .padding(.horizontal, 16)
     }
@@ -241,7 +243,7 @@ struct AgendaView: View {
     .controlSize(.regular)
     .clipShape(Capsule())
     .frame(maxWidth: .infinity)
-    if continuousDayMode { continuousDayScroll } else {
+    if continuousDayMode { continuousDayScroll.id(dailyScrollGeneration) } else {
     ScrollViewReader { proxy in
     ScrollView { LazyVStack(spacing:8) {
      if viewMode == 2 && searchTerm.isEmpty { monthGrid() }
@@ -291,7 +293,7 @@ struct AgendaView: View {
   .scrollPosition(id:$dailyPosition,anchor:.top)
   .refreshable { model.reload(refreshSources:true) }
   .onChange(of:dailyPosition) { _,position in
-   guard let date = position, date >= dailyFirst, date <= dailyLast else { return }
+   guard !restoringToday, continuousDayMode, let date = position, date >= dailyFirst, date <= dailyLast else { return }
    if let distance = model.cal.dateComponents([.day],from:dailyFirst,to:date).day, distance <= 8,
       let earlier = model.cal.date(byAdding:.day,value:-35,to:dailyFirst) {
     dailyFirst = earlier
@@ -319,8 +321,24 @@ struct AgendaView: View {
   pastExpanded = false
  }
  private func returnToToday() {
+  guard !restoringToday else { return }
+  restoringToday = true
+  let today = model.cal.startOfDay(for:Date())
   viewMode = 0
-  jump(to:Date())
+  navigationStart = today
+  model.anchor = today
+  pastExpanded = false
+  scrollTarget = nil
+  resetDailyWindow(around:today)
+  dailyScrollGeneration += 1
+  query = ""
+  padelActive = false
+  Task { @MainActor in
+   await Task.yield()
+   model.ensureCoverage(around:today)
+   dailyPosition = today
+   restoringToday = false
+  }
  }
  func jump(to date:Date) {
   let day = model.cal.startOfDay(for:date)
