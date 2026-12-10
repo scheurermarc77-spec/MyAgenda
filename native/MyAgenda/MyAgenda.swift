@@ -215,10 +215,14 @@ struct AgendaView: View {
     if searchTerm.isEmpty { calendarNavigation }
     if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).font(.footnote) }
     HStack(spacing:8) {
-     TextField("Termine suchen …",text:$query).textFieldStyle(.roundedBorder)
+     TextField("Termine suchen …",text:Binding(get:{query},set:{ value in
+      let wasSearching = !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+      query = value
+      if wasSearching && value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { returnToToday() }
+     })).textFieldStyle(.roundedBorder)
       .disabled(padelActive && padelShortcutEnabled)
      if padelShortcutEnabled {
-      Button { padelActive.toggle() } label: {
+      Button { if padelActive { returnToToday() } else { padelActive = true } } label: {
        Text("🎾").font(.title2).frame(width:44,height:44)
         .background(padelActive ? Color.green.opacity(0.25) : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12))
         .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(padelActive ? Color.green : Color.gray.opacity(0.25),lineWidth:padelActive ? 2 : 1) }
@@ -262,8 +266,8 @@ struct AgendaView: View {
     EventEditor(store:model.store,event:item.event,onFinish:{ edit = nil })
    }
    .sheet(item:$noteItem,onDismiss:{model.reload()}) { item in EventNotes(store:model.store,event:item.event) }
-   .onChange(of:padelShortcutEnabled) { _,enabled in if !enabled { padelActive = false } }
-   .task { await model.start() }
+   .onChange(of:padelShortcutEnabled) { _,enabled in if !enabled && padelActive { returnToToday() } }
+   .task { await model.start(); returnToToday() }
    .onChange(of:phase) { _,value in if value == .active && edit == nil && noteItem == nil { model.reload(refreshSources:true) } }
    .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged).receive(on:RunLoop.main)) { _ in
     if edit == nil && noteItem == nil { model.reload() }
@@ -313,6 +317,10 @@ struct AgendaView: View {
   if mode == 0 { resetDailyWindow(around:model.anchor) }
   viewMode = mode
   pastExpanded = false
+ }
+ private func returnToToday() {
+  viewMode = 0
+  jump(to:Date())
  }
  func jump(to date:Date) {
   let day = model.cal.startOfDay(for:date)
