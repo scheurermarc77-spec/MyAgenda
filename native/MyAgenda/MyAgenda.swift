@@ -100,6 +100,7 @@ import UserNotifications
   } catch { if !Task.isCancelled { reminderStatus = "Erinnerungen nicht verfügbar" } }
  }
  func searchDates(_ query:String) -> [Date] {
+  guard EKEventStore.authorizationStatus(for:.event) == .fullAccess else { return [] }
   let start = cal.startOfDay(for:Date())
   let end = cal.date(byAdding:.year,value:1,to:start)!
   let matches = store.events(matching:store.predicateForEvents(withStart:start,end:end,calendars:calendars)).filter { matchesQuery($0,query) && place($0.calendar) != "O" }
@@ -194,8 +195,10 @@ struct AgendaView: View {
  @State private var newCalendar = false
  @State private var settings = false
  @State private var query = ""
+ @AppStorage("padelShortcutEnabled") private var padelShortcutEnabled = true
+ @State private var padelActive = false
  @State private var pastExpanded = false
- private var searchTerm: String { query.trimmingCharacters(in:.whitespacesAndNewlines) }
+ private var searchTerm: String { padelActive && padelShortcutEnabled ? "Padel" : query.trimmingCharacters(in:.whitespacesAndNewlines) }
  private var visibleDates: [Date] {
   if !searchTerm.isEmpty { return model.searchDates(searchTerm) }
   let base = weekly ? model.weekStart(model.anchor) : viewMode == 2 ? model.anchor : navigationStart
@@ -211,7 +214,21 @@ struct AgendaView: View {
     headerBar
     if searchTerm.isEmpty { calendarNavigation }
     if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).font(.footnote) }
-    TextField("Termine suchen …",text:$query).textFieldStyle(.roundedBorder).padding(.horizontal)
+    HStack(spacing:8) {
+     TextField("Termine suchen …",text:$query).textFieldStyle(.roundedBorder)
+      .disabled(padelActive && padelShortcutEnabled)
+     if padelShortcutEnabled {
+      Button { padelActive.toggle() } label: {
+       Text("🎾").font(.title2).frame(width:44,height:44)
+        .background(padelActive ? Color.green.opacity(0.25) : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12))
+        .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(padelActive ? Color.green : Color.gray.opacity(0.25),lineWidth:padelActive ? 2 : 1) }
+      }.buttonStyle(.plain)
+       .accessibilityLabel(padelActive ? "Padel-Suche schliessen" : "Padel-Termine anzeigen")
+     }
+    }.padding(.horizontal)
+    if padelActive && padelShortcutEnabled {
+     Text("Padel-Termine · nächste 12 Monate").font(.subheadline.weight(.semibold))
+    }
     Button { viewMode = 0; jump(to:Date()) } label: {
      Label("Heute", systemImage: "calendar").font(.subheadline.weight(.medium))
       .padding(.horizontal, 16)
@@ -239,12 +256,13 @@ struct AgendaView: View {
     }
    }
    .toolbar(.hidden,for:.navigationBar)
-   .sheet(isPresented:$settings) { NavigationStack { List { Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
+   .sheet(isPresented:$settings) { NavigationStack { List { Section("Schnellsuche") { Toggle("🎾 Padel-Schnellsuche anzeigen",isOn:$padelShortcutEnabled) }; Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
    .sheet(isPresented:$datePicker) { NavigationStack { DatePicker("Datum",selection:$selectedDate,displayedComponents:.date).datePickerStyle(.graphical).padding().navigationTitle("Datum auswählen").toolbar { Button("Fertig") { jump(to:selectedDate); datePicker = false } } } }
    .sheet(item:$edit,onDismiss:{model.reload(refreshSources:true)}) { item in
     EventEditor(store:model.store,event:item.event,onFinish:{ edit = nil })
    }
    .sheet(item:$noteItem,onDismiss:{model.reload()}) { item in EventNotes(store:model.store,event:item.event) }
+   .onChange(of:padelShortcutEnabled) { _,enabled in if !enabled { padelActive = false } }
    .task { await model.start() }
    .onChange(of:phase) { _,value in if value == .active && edit == nil && noteItem == nil { model.reload(refreshSources:true) } }
    .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged).receive(on:RunLoop.main)) { _ in
@@ -299,6 +317,7 @@ struct AgendaView: View {
  func jump(to date:Date) {
   let day = model.cal.startOfDay(for:date)
   query = ""
+  padelActive = false
   navigationStart = day
   model.anchor = day
   pastExpanded = false
