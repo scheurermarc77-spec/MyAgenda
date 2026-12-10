@@ -285,12 +285,28 @@ struct AgendaView: View {
   }
  }
  private var continuousDayScroll: some View {
+  ScrollViewReader { proxy in
   ScrollView {
    LazyVStack(spacing:8) {
     ForEach(dailyDates,id:\.self) { date in daySection(date) }
    }.scrollTargetLayout().padding(.horizontal,10)
   }
   .scrollPosition(id:$dailyPosition,anchor:.top)
+  .task(id:dailyScrollGeneration) {
+   guard restoringToday else { return }
+   let today = model.cal.startOfDay(for:Date())
+   do {
+    try await Task.sleep(for:.milliseconds(100))
+    guard !Task.isCancelled else { return }
+    proxy.scrollTo(today,anchor:.top)
+    dailyPosition = today
+    try await Task.sleep(for:.milliseconds(150))
+    guard !Task.isCancelled else { return }
+    proxy.scrollTo(today,anchor:.top)
+    dailyPosition = today
+    restoringToday = false
+   } catch { }
+  }
   .refreshable { model.reload(refreshSources:true) }
   .onChange(of:dailyPosition) { _,position in
    guard !restoringToday, continuousDayMode, let date = position, date >= dailyFirst, date <= dailyLast else { return }
@@ -305,6 +321,7 @@ struct AgendaView: View {
    model.anchor = date
    if date < navigationStart || date > navigationEnd { navigationStart = date }
    model.ensureCoverage(around:date)
+  }
   }
  }
  private func resetDailyWindow(around date:Date) {
@@ -321,7 +338,6 @@ struct AgendaView: View {
   pastExpanded = false
  }
  private func returnToToday() {
-  guard !restoringToday else { return }
   restoringToday = true
   let today = model.cal.startOfDay(for:Date())
   viewMode = 0
@@ -333,12 +349,7 @@ struct AgendaView: View {
   dailyScrollGeneration += 1
   query = ""
   padelActive = false
-  Task { @MainActor in
-   await Task.yield()
-   model.ensureCoverage(around:today)
-   dailyPosition = today
-   restoringToday = false
-  }
+  model.ensureCoverage(around:today)
  }
  func jump(to date:Date) {
   let day = model.cal.startOfDay(for:date)
