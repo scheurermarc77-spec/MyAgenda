@@ -197,19 +197,16 @@ struct AgendaView: View {
  @State private var newCalendar = false
  @State private var settings = false
  @State private var query = ""
- @AppStorage("padelShortcutEnabled") private var padelShortcutEnabled = true
- @State private var padelActive = false
  @AppStorage("quickSearchTerm1") private var quickTerm1 = ""
  @AppStorage("quickSearchTerm2") private var quickTerm2 = ""
  @AppStorage("quickSearchTerm3") private var quickTerm3 = ""
- @AppStorage("quickSearchSymbol1") private var quickSymbol1 = "⭐️"
- @AppStorage("quickSearchSymbol2") private var quickSymbol2 = "🏠"
- @AppStorage("quickSearchSymbol3") private var quickSymbol3 = "💼"
+ @AppStorage("quickSearchSymbol1") private var quickSymbol1 = ""
+ @AppStorage("quickSearchSymbol2") private var quickSymbol2 = ""
+ @AppStorage("quickSearchSymbol3") private var quickSymbol3 = ""
  @State private var activeQuickSearch: Int? = nil
  private var quickTerms: [String] { [quickTerm1,quickTerm2,quickTerm3].map { $0.trimmingCharacters(in:.whitespacesAndNewlines) } }
  private var quickSymbols: [String] { [quickSymbol1,quickSymbol2,quickSymbol3].map { String($0.trimmingCharacters(in:.whitespacesAndNewlines).prefix(1)) } }
  private var activeShortcutTerm: String? {
-  if padelActive && padelShortcutEnabled { return "Padel" }
   if let index = activeQuickSearch, quickTerms.indices.contains(index), !quickTerms[index].isEmpty { return quickTerms[index] }
   return nil
  }
@@ -237,14 +234,6 @@ struct AgendaView: View {
       if wasSearching && value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { returnToToday() }
      })).textFieldStyle(.roundedBorder)
       .disabled(activeShortcutTerm != nil)
-     if padelShortcutEnabled {
-      Button { if padelActive { returnToToday() } else { activeQuickSearch = nil; query = ""; padelActive = true } } label: {
-       Text("🎾").font(.title2).frame(width:44,height:44)
-        .background(padelActive ? Color.green.opacity(0.25) : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12))
-        .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(padelActive ? Color.green : Color.gray.opacity(0.25),lineWidth:padelActive ? 2 : 1) }
-      }.buttonStyle(.plain)
-       .accessibilityLabel(padelActive ? "Padel-Suche schliessen" : "Padel-Termine anzeigen")
-     }
      ForEach(0..<3,id:\.self) { index in
       if !quickTerms[index].isEmpty && !quickSymbols[index].isEmpty {
        quickSearchButton(index)
@@ -281,13 +270,12 @@ struct AgendaView: View {
     }
    }
    .toolbar(.hidden,for:.navigationBar)
-   .sheet(isPresented:$settings) { NavigationStack { List { Section("Schnellsuche") { Toggle("🎾 Padel-Schnellsuche anzeigen",isOn:$padelShortcutEnabled); QuickSearchSetting(number:1,term:$quickTerm1,symbol:$quickSymbol1); QuickSearchSetting(number:2,term:$quickTerm2,symbol:$quickSymbol2); QuickSearchSetting(number:3,term:$quickTerm3,symbol:$quickSymbol3); Text("Leerer Suchbegriff blendet das Symbol aus.").font(.caption).foregroundStyle(.secondary) }; Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
+   .sheet(isPresented:$settings) { NavigationStack { List { Section("Schnellsuche") { QuickSearchSetting(number:1,term:$quickTerm1,symbol:$quickSymbol1); QuickSearchSetting(number:2,term:$quickTerm2,symbol:$quickSymbol2); QuickSearchSetting(number:3,term:$quickTerm3,symbol:$quickSymbol3); Text("Wähle für bis zu drei Schnellsuchen ein Symbol und einen Suchbegriff. Nur vollständig eingerichtete Suchsymbole werden angezeigt.").font(.caption).foregroundStyle(.secondary) }; Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
    .sheet(isPresented:$datePicker) { NavigationStack { DatePicker("Datum",selection:$selectedDate,displayedComponents:.date).datePickerStyle(.graphical).padding().navigationTitle("Datum auswählen").toolbar { Button("Fertig") { jump(to:selectedDate); datePicker = false } } } }
    .sheet(item:$edit,onDismiss:{model.reload(refreshSources:true)}) { item in
     EventEditor(store:model.store,event:item.event,onFinish:{ edit = nil })
    }
    .sheet(item:$noteItem,onDismiss:{model.reload()}) { item in EventNotes(store:model.store,event:item.event) }
-   .onChange(of:padelShortcutEnabled) { _,enabled in if !enabled && padelActive { returnToToday() } }
    .onChange(of:quickTerms) { _,terms in if let index = activeQuickSearch, terms[index].isEmpty { returnToToday() } }
    .onChange(of:quickSymbols) { _,symbols in if let index = activeQuickSearch, symbols[index].isEmpty { returnToToday() } }
    .task { await model.start(); returnToToday() }
@@ -309,7 +297,7 @@ struct AgendaView: View {
   let selected = activeQuickSearch == index
   return Button {
    if selected { returnToToday() }
-   else { padelActive = false; query = ""; activeQuickSearch = index }
+   else { query = ""; activeQuickSearch = index }
   } label: {
    Text(quickSymbols[index]).font(.title2).frame(width:36,height:44)
     .background(selected ? Color.green.opacity(0.25) : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12))
@@ -382,14 +370,12 @@ struct AgendaView: View {
   resetDailyWindow(around:today)
   dailyScrollGeneration += 1
   query = ""
-  padelActive = false
   activeQuickSearch = nil
   model.ensureCoverage(around:today)
  }
  func jump(to date:Date) {
   let day = model.cal.startOfDay(for:date)
   query = ""
-  padelActive = false
   activeQuickSearch = nil
   navigationStart = day
   model.anchor = day
