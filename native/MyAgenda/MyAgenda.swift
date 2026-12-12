@@ -241,7 +241,6 @@ struct AgendaView: View {
  @State private var calendarName = ""
  @State private var newCalendar = false
  @State private var settings = false
- @State private var showTasks = false
  @State private var query = ""
  @AppStorage("nextEventTickerSide") private var tickerSide = "R"
  @AppStorage("quickSearchTerm1") private var quickTerm1 = ""
@@ -272,7 +271,6 @@ struct AgendaView: View {
   NavigationStack {
    VStack(spacing:6) {
     headerBar
-    Button { showTasks = true } label: { Label("Aufgaben",systemImage:"checklist").font(.subheadline.weight(.medium)) }.buttonStyle(.bordered).frame(maxWidth:.infinity)
     if tickerSide != "O" { nextEventTicker }
     if searchTerm.isEmpty { calendarNavigation }
     if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).font(.footnote) }
@@ -320,7 +318,6 @@ struct AgendaView: View {
    }
    .toolbar(.hidden,for:.navigationBar)
    .sheet(isPresented:$settings) { NavigationStack { List { Section("Nächster Termin – Laufband") { Picker("Kalenderspalte",selection:$tickerSide) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented); Text("Zeigt den nächsten Termin mit Uhrzeit aus der gewählten Spalte. Ganztägige Termine werden nicht berücksichtigt.").font(.caption).foregroundStyle(.secondary) }; Section("Schnellsuche") { QuickSearchSetting(number:1,term:$quickTerm1,symbol:$quickSymbol1); QuickSearchSetting(number:2,term:$quickTerm2,symbol:$quickSymbol2); QuickSearchSetting(number:3,term:$quickTerm3,symbol:$quickSymbol3); Text("Wähle für bis zu drei Schnellsuchen ein Symbol und einen Suchbegriff. Nur vollständig eingerichtete Suchsymbole werden angezeigt.").font(.caption).foregroundStyle(.secondary) }; Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
-   .sheet(isPresented:$showTasks) { PrivateTasksView() }
    .sheet(isPresented:$datePicker) { NavigationStack { DatePicker("Datum",selection:$selectedDate,displayedComponents:.date).datePickerStyle(.graphical).padding().navigationTitle("Datum auswählen").toolbar { Button("Fertig") { jump(to:selectedDate); datePicker = false } } } }
    .sheet(item:$edit,onDismiss:{model.reload(refreshSources:true)}) { item in
     EventEditor(store:model.store,event:item.event,onFinish:{ edit = nil })
@@ -848,133 +845,5 @@ struct EventEditor: UIViewControllerRepresentable {
    finished = true
    DispatchQueue.main.async { self.onFinish() }
   }
- }
-}
-
-private struct PrivateTasksView: View {
- @Environment(\.dismiss) private var dismiss
- @Environment(\.scenePhase) private var phase
- @State private var store = EKEventStore()
- @AppStorage("privateReminderListID") private var listID = ""
- @State private var lists: [EKCalendar] = []
- @State private var tasks: [EKReminder] = []
- @State private var draft = ""
- @State private var error = ""
- @State private var allowed = false
- @State private var loading = false
- @State private var generation = UUID()
- @State private var showCompleted = false
- private var selected: EKCalendar? { lists.first { $0.calendarIdentifier == listID } }
- var body: some View {
-  NavigationStack {
-   List {
-    if !allowed {
-     Section {
-      Text("Erlaube MyAgenda den Zugriff auf Apple Erinnerungen.").font(.subheadline)
-      Button("Zugriff erlauben") { Task { await connect() } }
-     }
-    } else {
-     Section("Private Aufgabenliste") {
-      Picker("Liste",selection:$listID) {
-       Text("Bitte auswählen").tag("")
-       ForEach(lists,id:\.calendarIdentifier) { list in
-        Text(list.title+" · "+list.source.title).tag(list.calendarIdentifier)
-       }
-      }
-      Text("Wähle bewusst eine private iCloud-Liste. MyAgenda verändert nur die ausgewählte Liste. Aufgaben in geteilten Listen können andere Berechtigte sehen.").font(.caption).foregroundStyle(.secondary)
-     }
-     if let list = selected {
-      if list.allowsContentModifications {
-       Section("Neue Aufgabe") {
-        HStack {
-         TextField("Aufgabe eingeben …",text:$draft).onSubmit { addTask() }
-         Button { addTask() } label: { Image(systemName:"plus.circle.fill").font(.title2) }
-          .buttonStyle(.borderless).disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-          .accessibilityLabel("Aufgabe hinzufügen")
-        }
-       }
-      }
-      Section("Offen") {
-       if loading { ProgressView() }
-       else if tasks.filter({ !$0.isCompleted }).isEmpty { Text("Keine offenen Aufgaben").foregroundStyle(.secondary) }
-       ForEach(tasks.filter { !$0.isCompleted },id:\.calendarItemIdentifier) { task in taskRow(task,writable:list.allowsContentModifications) }
-      }
-      Section {
-       Toggle("Erledigte Aufgaben anzeigen",isOn:$showCompleted)
-       if showCompleted {
-        ForEach(tasks.filter { $0.isCompleted },id:\.calendarItemIdentifier) { task in taskRow(task,writable:list.allowsContentModifications) }
-       }
-      }
-     }
-    }
-    if !error.isEmpty { Section { Text(error).font(.footnote).foregroundStyle(.red) } }
-   }
-   .navigationTitle("Meine Aufgaben")
-   .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Fertig") { dismiss() } } }
-   .refreshable { refresh() }
-   .task { await connect() }
-   .onChange(of:listID) { _,_ in draft = ""; refresh() }
-   .onChange(of:phase) { _,value in if value == .active { refresh() } }
-   .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged).receive(on:RunLoop.main)) { _ in refresh() }
-  }
- }
- private func taskRow(_ task:EKReminder,writable:Bool) -> some View {
-  Button { toggle(task) } label: {
-   HStack(alignment:.top,spacing:10) {
-    Image(systemName:task.isCompleted ? "checkmark.circle.fill" : "circle").foregroundStyle(task.isCompleted ? Color.green : Color.blue)
-    VStack(alignment:.leading,spacing:3) {
-     Text(task.title ?? "Ohne Titel").strikethrough(task.isCompleted).foregroundStyle(Color.primary)
-     if let due = task.dueDateComponents?.date {
-      Text(due.formatted(.dateTime.day().month().year().locale(Locale(identifier:"de_CH")))).font(.caption).foregroundStyle(.secondary)
-     }
-    }
-    Spacer()
-   }.contentShape(Rectangle())
-  }.buttonStyle(.plain).disabled(!writable)
-   .accessibilityLabel((task.title ?? "Aufgabe") + (task.isCompleted ? ", erledigt" : ", offen"))
- }
- @MainActor private func connect() async {
-  do {
-   if EKEventStore.authorizationStatus(for:.reminder) == .fullAccess { allowed = true }
-   else { allowed = try await store.requestFullAccessToReminders() }
-   if allowed { error = ""; refresh() }
-   else { error = "Aktiviere den Zugriff unter iPhone-Einstellungen → Datenschutz & Sicherheit → Erinnerungen." }
-  } catch { self.error = error.localizedDescription }
- }
- private func refresh() {
-  generation = UUID()
-  let token = generation
-  allowed = EKEventStore.authorizationStatus(for:.reminder) == .fullAccess
-  guard allowed else { lists = []; tasks = []; loading = false; return }
-  lists = store.calendars(for:.reminder).sorted { ($0.source.title+$0.title).localizedStandardCompare($1.source.title+$1.title) == .orderedAscending }
-  guard let list = selected else { tasks = []; loading = false; return }
-  loading = true
-  let predicate = store.predicateForReminders(in:[list])
-  store.fetchReminders(matching:predicate) { result in
-   DispatchQueue.main.async {
-    guard generation == token else { return }
-    loading = false
-    if let result { tasks = result }
-    else { tasks = []; error = "Aufgaben konnten nicht geladen werden." }
-   }
-  }
- }
- private func addTask() {
-  let title = draft.trimmingCharacters(in:.whitespacesAndNewlines)
-  guard let list = selected, list.allowsContentModifications, !title.isEmpty else { return }
-  let task = EKReminder(eventStore:store)
-  task.calendar = list
-  task.title = title
-  do { try store.save(task,commit:true); draft = ""; error = ""; refresh() }
-  catch { self.error = error.localizedDescription }
- }
- private func toggle(_ task:EKReminder) {
-  guard let list = selected, list.allowsContentModifications,
-        let current = store.calendarItem(withIdentifier:task.calendarItemIdentifier) as? EKReminder,
-        current.calendar.calendarIdentifier == list.calendarIdentifier else { refresh(); return }
-  current.isCompleted.toggle()
-  current.completionDate = current.isCompleted ? Date() : nil
-  do { try store.save(current,commit:true); error = ""; refresh() }
-  catch { self.error = error.localizedDescription; refresh() }
  }
 }
