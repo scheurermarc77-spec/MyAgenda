@@ -19,7 +19,6 @@ targets:
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_CFBundleDisplayName: MyAgenda
         INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: "MyAgenda benötigt Kalenderzugriff, um deine Termine lokal anzuzeigen und zu bearbeiten."
-        INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: "MyAgenda benötigt Zugriff auf Erinnerungen, damit du deine ausgewählte private Aufgabenliste anzeigen und bearbeiten kannst."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         TARGETED_DEVICE_FAMILY: "1"
 schemes:
