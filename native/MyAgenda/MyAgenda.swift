@@ -588,9 +588,9 @@ struct AgendaView: View {
   let allDay = items.filter(\.isAllDay)
   let timed = items.filter { !$0.isAllDay }
   return VStack(spacing:4) {
-   ForEach(Array(allDay.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)},onNotes:{noteItem = EditItem(event:event)}) }
+   ForEach(Array(allDay.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,store:model.store,onChange:{model.reload()},onEdit:{edit = EditItem(event:event)},onNotes:{noteItem = EditItem(event:event)}) }
    if !allDay.isEmpty && !timed.isEmpty { Rectangle().fill(Color.red.opacity(0.9)).frame(height:2).padding(.vertical,3) }
-   ForEach(Array(timed.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)},onNotes:{noteItem = EditItem(event:event)}) }
+   ForEach(Array(timed.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,store:model.store,onChange:{model.reload()},onEdit:{edit = EditItem(event:event)},onNotes:{noteItem = EditItem(event:event)}) }
   }.frame(maxWidth:.infinity,alignment:.topLeading)
  }
 }
@@ -648,13 +648,37 @@ private struct MonthDayCell: View {
   .background(fillColor,in:RoundedRectangle(cornerRadius:6))
  }
 }
+private enum AgendaTaskStatus: String {
+ case open = "[MyAgenda:Aufgabe:offen]"
+ case done = "[MyAgenda:Aufgabe:erledigt]"
+ static func read(_ notes:String) -> Self? {
+  notes.components(separatedBy:.newlines).compactMap { Self(rawValue:$0.trimmingCharacters(in:.whitespacesAndNewlines)) }.last
+ }
+ static func visible(_ notes:String) -> String {
+  guard read(notes) != nil else { return notes }
+  return notes.components(separatedBy:"\n").filter { Self(rawValue:$0.trimmingCharacters(in:.whitespacesAndNewlines)) == nil }.joined(separator:"\n").trimmingCharacters(in:.newlines)
+ }
+ static func encode(_ notes:String,_ status:Self?) -> String {
+  guard let status else { return notes }
+  return notes.isEmpty ? status.rawValue : notes+"\n"+status.rawValue
+ }
+ static func current(_ event:EKEvent,store:EKEventStore) -> EKEvent? {
+  guard let start = event.startDate, let end = event.endDate, let calendar = event.calendar else { return nil }
+  let predicate = store.predicateForEvents(withStart:start.addingTimeInterval(-1),end:max(end,start.addingTimeInterval(1)),calendars:[calendar])
+  return store.events(matching:predicate).first { $0.calendarItemIdentifier == event.calendarItemIdentifier && $0.startDate == start }
+ }
+}
 struct EventCard: View {
  let event: EKEvent
  let compact: Bool
+ let store: EKEventStore
+ let onChange: () -> Void
  let onEdit: () -> Void
  let onNotes: () -> Void
  @State private var expanded = false
- private var hasNotes: Bool { !(event.notes ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+ @State private var taskError = ""
+ private var taskStatus: AgendaTaskStatus? { AgendaTaskStatus.read(event.notes ?? "") }
+ private var hasNotes: Bool { !AgendaTaskStatus.visible(event.notes ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
  private var editable: Bool { event.calendar.allowsContentModifications }
  private var showTime: Bool { !event.isAllDay || !compact || expanded }
  private var timeText: String {
@@ -673,6 +697,29 @@ struct EventCard: View {
    }
   }
  }
+ private func taskTitle(overdue:Bool) -> some View {
+  HStack(alignment:.top,spacing:3) {
+   if let status = taskStatus {
+    Button { toggleTask() } label: {
+     Image(systemName:status == .done ? "checkmark.square.fill" : "square")
+      .foregroundStyle(status == .done ? Color.secondary : overdue ? Color.red : Color.blue)
+      .frame(width:22,height:22).contentShape(Rectangle())
+    }.buttonStyle(.plain).disabled(!editable)
+     .accessibilityLabel(status == .done ? "Aufgabe wieder öffnen" : "Aufgabe erledigen")
+   }
+   Text(event.title ?? "Ohne Titel").font(compact ? .caption : .subheadline).fontWeight(.medium)
+    .strikethrough(taskStatus == .done).foregroundStyle(taskStatus == .done ? Color.secondary : Color.primary)
+    .fixedSize(horizontal:false,vertical:true)
+  }
+ }
+ private func toggleTask() {
+  guard editable, let current = AgendaTaskStatus.current(event,store:store),
+        let status = AgendaTaskStatus.read(current.notes ?? "") else { onChange(); return }
+  let original = current.notes
+  current.notes = AgendaTaskStatus.encode(AgendaTaskStatus.visible(original ?? ""),status == .done ? .open : .done)
+  do { try store.save(current,span:.thisEvent,commit:true); onChange() }
+  catch { current.notes = original; taskError = error.localizedDescription }
+ }
  var body: some View {
   TimelineView(.periodic(from:.now,by:30)) { context in
    let past = event.endDate <= context.date
@@ -682,20 +729,21 @@ struct EventCard: View {
      if showTime {
       Text(timeText).font(.caption2).fixedSize(horizontal:false,vertical:true)
      } else {
-      Text(event.title ?? "Ohne Titel").font(.caption).fontWeight(.medium).fixedSize(horizontal:false,vertical:true)
+      taskTitle(overdue:past)
      }
      Spacer(minLength:0)
      controls
     }
-    if showTime { Text(event.title ?? "Ohne Titel").font(compact ? .caption : .subheadline).fontWeight(.medium) }
+    if showTime { taskTitle(overdue:past) }
     if (!compact || expanded),let location = event.location,!location.isEmpty { Label(location,systemImage:"mappin").font(.caption2) }
     if compact && expanded && !event.isAllDay { Text(event.endDate.formatted(date:.omitted,time:.shortened)).font(.caption2) }
-    if live && !compact { Text("Läuft jetzt").font(.caption2).foregroundStyle(.orange) }
+    if live && !compact && taskStatus != .done { Text("Läuft jetzt").font(.caption2).foregroundStyle(.orange) }
    }.padding(.horizontal,7).padding(.vertical,3).frame(maxWidth:.infinity,alignment:.leading)
     .foregroundStyle(past ? Color.secondary : Color.primary)
     .background(live ? Color.orange.opacity(0.15) : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:7))
     .overlay(alignment:.leading) { RoundedRectangle(cornerRadius:2).fill(past ? Color.gray.opacity(0.4) : Color(cgColor:event.calendar.cgColor)).frame(width:3) }
     .contentShape(Rectangle()).onTapGesture(perform:onNotes)
+    .alert("Aufgabe konnte nicht gespeichert werden",isPresented:Binding(get:{!taskError.isEmpty},set:{if !$0 { taskError = "" }})) { Button("OK",role:.cancel) { taskError = "" } } message: { Text(taskError) }
   }
  }
 }
@@ -709,14 +757,21 @@ private struct EventNotes: View {
  @State private var hereAddressCopied = false
  @State private var draft: String
  @State private var savedNotes: String
+ @State private var taskStatus: AgendaTaskStatus?
+ @State private var savedTaskStatus: AgendaTaskStatus?
+ @State private var originalNotes: String
+ private var dirty: Bool { draft != savedNotes || taskStatus != savedTaskStatus }
  @State private var error = ""
  @State private var confirmDiscard = false
  init(store: EKEventStore, event: EKEvent) {
   self.store = store
   self.event = event
   let notes = event.notes ?? ""
-  _draft = State(initialValue:notes)
-  _savedNotes = State(initialValue:notes)
+  _draft = State(initialValue:AgendaTaskStatus.visible(notes))
+  _savedNotes = State(initialValue:AgendaTaskStatus.visible(notes))
+  _taskStatus = State(initialValue:AgendaTaskStatus.read(notes))
+  _savedTaskStatus = State(initialValue:AgendaTaskStatus.read(notes))
+  _originalNotes = State(initialValue:notes)
  }
  private var writable: Bool { event.calendar.allowsContentModifications }
  private var destination: String { (event.location ?? "").trimmingCharacters(in:.whitespacesAndNewlines) }
@@ -736,6 +791,11 @@ private struct EventNotes: View {
     }.buttonStyle(.borderedProminent).disabled(destination.isEmpty)
     if destination.isEmpty { Text("Kein Ort im Termin hinterlegt.").font(.caption).foregroundStyle(.secondary) }
     if !writable { Label("Dieser Kalender erlaubt keine Änderungen.",systemImage:"lock").font(.footnote).foregroundStyle(.secondary) }
+    Toggle("Als Aufgabe markieren",isOn:Binding(get:{taskStatus != nil},set:{taskStatus = $0 ? .open : nil})).disabled(!writable)
+    if taskStatus != nil {
+     Toggle("Erledigt",isOn:Binding(get:{taskStatus == .done},set:{taskStatus = $0 ? .done : .open})).disabled(!writable)
+     Text("Der Aufgabenstatus wird mit den Terminnotizen synchronisiert und kann in anderen Kalender-Apps sichtbar sein.").font(.caption).foregroundStyle(.secondary)
+    }
     ZStack(alignment:.topLeading) {
      if draft.isEmpty { Text(writable ? "Notizen zum Termin eingeben …" : "Keine Notizen vorhanden").foregroundStyle(.secondary).padding(10).allowsHitTesting(false) }
      TextEditor(text:$draft).scrollContentBackground(.hidden).padding(4).disabled(!writable)
@@ -744,8 +804,8 @@ private struct EventNotes: View {
     Text("Notizen werden im Kalendertermin gespeichert. Bei geteilten Kalendern können berechtigte Personen sie sehen.").font(.caption).foregroundStyle(.secondary)
    }.padding().navigationTitle("Notizen").navigationBarTitleDisplayMode(.inline)
     .toolbar {
-     ToolbarItem(placement:.cancellationAction) { Button(draft == savedNotes ? "Schliessen" : "Abbrechen") { if draft == savedNotes { dismiss() } else { confirmDiscard = true } } }
-     if writable { ToolbarItem(placement:.confirmationAction) { Button("Speichern") { save() }.disabled(draft == savedNotes) } }
+     ToolbarItem(placement:.cancellationAction) { Button(!dirty ? "Schliessen" : "Abbrechen") { if !dirty { dismiss() } else { confirmDiscard = true } } }
+     if writable { ToolbarItem(placement:.confirmationAction) { Button("Speichern") { save() }.disabled(!dirty) } }
     }
     .confirmationDialog("Mit welcher App navigieren?",isPresented:$showNavigation,titleVisibility:.visible) {
      Button("Apple Karten") { navigateWith("https://maps.apple.com/",[URLQueryItem(name:"daddr",value:destination)]) }
@@ -763,7 +823,7 @@ private struct EventNotes: View {
      Button("Verwerfen",role:.destructive) { dismiss() }
      Button("Weiter bearbeiten",role:.cancel) {}
     }
-  }.interactiveDismissDisabled(draft != savedNotes)
+  }.interactiveDismissDisabled(dirty)
  }
  @MainActor private func navigateHere() async {
   guard !destination.isEmpty else { return }
@@ -805,17 +865,20 @@ private struct EventNotes: View {
    error = "Der Termin wurde geändert oder gelöscht. Bitte öffne ihn erneut."
    return
   }
-  guard (current.notes ?? "") == savedNotes else {
+  guard (current.notes ?? "") == originalNotes else {
    error = "Die Notizen wurden zwischenzeitlich geändert. Bitte kopiere deinen Text und öffne den Termin erneut."
    return
   }
-  current.notes = draft.isEmpty ? nil : draft
+  let encoded = AgendaTaskStatus.encode(draft,taskStatus)
+  current.notes = encoded.isEmpty ? nil : encoded
   do {
    try store.save(current,span:.thisEvent,commit:true)
    savedNotes = draft
+   savedTaskStatus = taskStatus
+   originalNotes = encoded
    dismiss()
   } catch {
-   current.notes = savedNotes.isEmpty ? nil : savedNotes
+   current.notes = originalNotes.isEmpty ? nil : originalNotes
    self.error = error.localizedDescription
   }
  }
