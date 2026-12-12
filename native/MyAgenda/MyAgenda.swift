@@ -651,24 +651,44 @@ struct EventCard: View {
  let onEdit: () -> Void
  let onNotes: () -> Void
  @State private var expanded = false
+ private var hasNotes: Bool { !(event.notes ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+ private var editable: Bool { event.calendar.allowsContentModifications }
+ private var showTime: Bool { !event.isAllDay || !compact || expanded }
+ private var timeText: String {
+  if event.isAllDay { return "Ganztägig" }
+  let start = event.startDate.formatted(date:.omitted,time:.shortened)
+  return compact ? start : start+" – "+event.endDate.formatted(date:.omitted,time:.shortened)
+ }
+ private var controls: some View {
+  HStack(spacing:3) {
+   if hasNotes { Image(systemName:"note.text").font(.caption2).accessibilityLabel("Notizen vorhanden") }
+   if compact {
+    Button { expanded.toggle() } label: { Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2).frame(width:22,height:22).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Termindetails")
+   }
+   if editable {
+    Button(action:onEdit) { Image(systemName:"pencil").font(.caption2).frame(width:24,height:24).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Termin bearbeiten")
+   }
+  }
+ }
  var body: some View {
   TimelineView(.periodic(from:.now,by:30)) { context in
    let past = event.endDate <= context.date
    let live = !event.isAllDay && event.startDate <= context.date && !past
-   VStack(alignment:.leading,spacing:2) {
-    if !event.isAllDay { Text(compact ? event.startDate.formatted(date:.omitted,time:.shortened) : event.startDate.formatted(date:.omitted,time:.shortened)+" – "+event.endDate.formatted(date:.omitted,time:.shortened)).font(.caption2) }
-    if event.isAllDay && (!compact || expanded) { Text("Ganztägig").font(.caption2) }
-    Text(event.title ?? "Ohne Titel").font(compact ? .caption : .subheadline).fontWeight(.medium)
+   VStack(alignment:.leading,spacing:1) {
+    HStack(alignment:.top,spacing:3) {
+     if showTime {
+      Text(timeText).font(.caption2).fixedSize(horizontal:false,vertical:true)
+     } else {
+      Text(event.title ?? "Ohne Titel").font(.caption).fontWeight(.medium).fixedSize(horizontal:false,vertical:true)
+     }
+     Spacer(minLength:0)
+     controls
+    }
+    if showTime { Text(event.title ?? "Ohne Titel").font(compact ? .caption : .subheadline).fontWeight(.medium) }
     if (!compact || expanded),let location = event.location,!location.isEmpty { Label(location,systemImage:"mappin").font(.caption2) }
     if compact && expanded && !event.isAllDay { Text(event.endDate.formatted(date:.omitted,time:.shortened)).font(.caption2) }
     if live && !compact { Text("Läuft jetzt").font(.caption2).foregroundStyle(.orange) }
-    HStack {
-     if let notes = event.notes, !notes.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { Image(systemName:"note.text").font(.caption2).accessibilityLabel("Notizen vorhanden") }
-     Spacer(minLength:0)
-     if compact { Button { expanded.toggle() } label: { Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2) }.buttonStyle(.plain).accessibilityLabel("Termindetails") }
-     if event.calendar.allowsContentModifications { Button(action:onEdit) { Image(systemName:"pencil").font(.caption2) }.buttonStyle(.plain).accessibilityLabel("Termin bearbeiten") }
-    }
-   }.padding(6).frame(maxWidth:.infinity,alignment:.leading)
+   }.padding(.horizontal,7).padding(.vertical,3).frame(maxWidth:.infinity,alignment:.leading)
     .foregroundStyle(past ? Color.secondary : Color.primary)
     .background(live ? Color.orange.opacity(0.15) : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:7))
     .overlay(alignment:.leading) { RoundedRectangle(cornerRadius:2).fill(past ? Color.gray.opacity(0.4) : Color(cgColor:event.calendar.cgColor)).frame(width:3) }
