@@ -13,6 +13,7 @@ import UserNotifications
  let store = EKEventStore()
  @Published var calendars: [EKCalendar] = []
  @Published var events: [EKEvent] = []
+ @Published private(set) var upcomingTickerEvents: [EKEvent] = []
  @Published var error = ""
  @Published var remindersEnabled = UserDefaults.standard.object(forKey:"remindersEnabled") as? Bool ?? true
  private var reminderTask: Task<Void,Never>?
@@ -38,7 +39,18 @@ import UserNotifications
   cachedStart = start
   cachedEnd = end
   events = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: calendars)).sorted { $0.startDate < $1.startDate }
-  if updateReminders { scheduleReminders() }
+  if updateReminders { refreshTickerEvents(); scheduleReminders() }
+ }
+ func refreshTickerEvents() {
+  guard EKEventStore.authorizationStatus(for:.event) == .fullAccess else { upcomingTickerEvents = []; return }
+  let now = Date()
+  let end = cal.date(byAdding:.year,value:1,to:now)!
+  upcomingTickerEvents = store.events(matching:store.predicateForEvents(withStart:now,end:end,calendars:calendars))
+   .filter { !$0.isAllDay && $0.startDate >= now }
+   .sorted { $0.startDate < $1.startDate }
+ }
+ func nextTickerEvent(side:String,now:Date) -> EKEvent? {
+  upcomingTickerEvents.first { $0.startDate >= now && $0.calendar != nil && place($0.calendar) == side }
  }
  func ensureCoverage(around date: Date) {
   guard let start = cachedStart, let end = cachedEnd else { reload(updateReminders:false); return }
@@ -127,6 +139,39 @@ import UserNotifications
  func weekStart(_ date: Date) -> Date { let d = cal.startOfDay(for:date); return cal.date(byAdding:.day,value:-((cal.component(.weekday,from:d)+5)%7),to:d)! }
  func move(_ days: Int) { anchor = cal.date(byAdding:.day,value:days,to:anchor)!; reload() }
 }
+private struct NextEventMarquee: View {
+ let text: String
+ @Environment(\.accessibilityReduceMotion) private var reduceMotion
+ @State private var textWidth: CGFloat = 0
+ @State private var started = Date()
+ var body: some View {
+  HStack(spacing:7) {
+   Image(systemName:"clock").font(.caption.weight(.semibold))
+   GeometryReader { geometry in
+    TimelineView(.animation(paused:reduceMotion)) { context in
+     let distance = geometry.size.width + max(textWidth,1) + 24
+     let elapsed = max(0,context.date.timeIntervalSince(started))
+     let x = geometry.size.width - CGFloat(elapsed * 42).truncatingRemainder(dividingBy:distance)
+     Text(text).font(.subheadline.weight(.medium)).lineLimit(1)
+      .fixedSize(horizontal:true,vertical:false)
+      .background {
+       GeometryReader { label in
+        Color.clear.onAppear { textWidth = label.size.width }
+         .onChange(of:label.size.width) { _,width in textWidth = width }
+       }
+      }
+      .offset(x:reduceMotion ? 0 : x)
+      .frame(maxHeight:.infinity,alignment:.leading)
+    }
+   }.clipped()
+  }
+  .frame(height:30)
+  .padding(.horizontal,10)
+  .foregroundStyle(Color.primary)
+  .background(Color.blue.opacity(0.10),in:RoundedRectangle(cornerRadius:8))
+  .onChange(of:text) { _,_ in started = Date() }
+ }
+}
 private struct HeaderCalendar: View {
  @Environment(\.accessibilityReduceMotion) private var reduceMotion
  @State private var day = 1
@@ -197,6 +242,7 @@ struct AgendaView: View {
  @State private var newCalendar = false
  @State private var settings = false
  @State private var query = ""
+ @AppStorage("nextEventTickerSide") private var tickerSide = "R"
  @AppStorage("quickSearchTerm1") private var quickTerm1 = ""
  @AppStorage("quickSearchTerm2") private var quickTerm2 = ""
  @AppStorage("quickSearchTerm3") private var quickTerm3 = ""
@@ -225,6 +271,7 @@ struct AgendaView: View {
   NavigationStack {
    VStack(spacing:6) {
     headerBar
+    if tickerSide != "O" { nextEventTicker }
     if searchTerm.isEmpty { calendarNavigation }
     if !model.error.isEmpty { Text(model.error).foregroundStyle(.red).font(.footnote) }
     HStack(spacing:8) {
@@ -270,7 +317,7 @@ struct AgendaView: View {
     }
    }
    .toolbar(.hidden,for:.navigationBar)
-   .sheet(isPresented:$settings) { NavigationStack { List { Section("Schnellsuche") { QuickSearchSetting(number:1,term:$quickTerm1,symbol:$quickSymbol1); QuickSearchSetting(number:2,term:$quickTerm2,symbol:$quickSymbol2); QuickSearchSetting(number:3,term:$quickTerm3,symbol:$quickSymbol3); Text("Wähle für bis zu drei Schnellsuchen ein Symbol und einen Suchbegriff. Nur vollständig eingerichtete Suchsymbole werden angezeigt.").font(.caption).foregroundStyle(.secondary) }; Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
+   .sheet(isPresented:$settings) { NavigationStack { List { Section("Nächster Termin – Laufband") { Picker("Kalenderspalte",selection:$tickerSide) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented); Text("Zeigt den nächsten Termin mit Uhrzeit aus der gewählten Spalte. Ganztägige Termine werden nicht berücksichtigt.").font(.caption).foregroundStyle(.secondary) }; Section("Schnellsuche") { QuickSearchSetting(number:1,term:$quickTerm1,symbol:$quickSymbol1); QuickSearchSetting(number:2,term:$quickTerm2,symbol:$quickSymbol2); QuickSearchSetting(number:3,term:$quickTerm3,symbol:$quickSymbol3); Text("Wähle für bis zu drei Schnellsuchen ein Symbol und einen Suchbegriff. Nur vollständig eingerichtete Suchsymbole werden angezeigt.").font(.caption).foregroundStyle(.secondary) }; Section("Erinnerungen") { Toggle("30 Minuten vorher",isOn:Binding(get:{model.remindersEnabled},set:{model.setReminders($0)})); Text(model.reminderStatus).font(.caption).foregroundStyle(.secondary) }; Section("Kalender") { ForEach(model.calendars,id:\.calendarIdentifier) { c in VStack(alignment:.leading) { Text(c.title); Picker("Spalte",selection:Binding(get:{model.place(c)},set:{model.set(c,$0)})) { Text("Links").tag("L"); Text("Rechts").tag("R"); Text("Aus").tag("O") }.pickerStyle(.segmented) } } } }.navigationTitle("Einstellungen").toolbar { ToolbarItem(placement:.topBarLeading) { Button { calendarName = ""; newCalendar = true } label: { Image(systemName:"plus") }.accessibilityLabel("Kalender hinzufügen") }; ToolbarItem(placement:.topBarTrailing) { Button("Fertig") { settings = false } } }.alert("Neuer Kalender",isPresented:$newCalendar) { TextField("Kalendername",text:$calendarName); Button("Abbrechen",role:.cancel) {}; Button("Erstellen") { addCalendar() } } } }
    .sheet(isPresented:$datePicker) { NavigationStack { DatePicker("Datum",selection:$selectedDate,displayedComponents:.date).datePickerStyle(.graphical).padding().navigationTitle("Datum auswählen").toolbar { Button("Fertig") { jump(to:selectedDate); datePicker = false } } } }
    .sheet(item:$edit,onDismiss:{model.reload(refreshSources:true)}) { item in
     EventEditor(store:model.store,event:item.event,onFinish:{ edit = nil })
@@ -292,6 +339,21 @@ struct AgendaView: View {
     }
    }
   }
+ }
+ private var nextEventTicker: some View {
+  TimelineView(.periodic(from:.now,by:1)) { context in
+   if let event = model.nextTickerEvent(side:tickerSide,now:context.date) {
+    let date = event.startDate.formatted(.dateTime.weekday(.abbreviated).day().month(.defaultDigits).hour().minute().locale(Locale(identifier:"de_CH")))
+    let text = "Nächster Termin: \(date) · \(event.title ?? "Ohne Titel")"
+    Button { noteItem = EditItem(event:event) } label: {
+     NextEventMarquee(text:text)
+    }.buttonStyle(.plain).accessibilityLabel(text)
+   } else {
+    Text("Kein bevorstehender Termin in dieser Spalte").font(.caption)
+     .frame(maxWidth:.infinity,minHeight:30)
+     .foregroundStyle(.secondary)
+   }
+  }.padding(.horizontal,10)
  }
  private func quickSearchButton(_ index:Int) -> some View {
   let selected = activeQuickSearch == index
