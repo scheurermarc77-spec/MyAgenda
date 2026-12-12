@@ -151,7 +151,7 @@ private struct NextEventMarquee: View {
     TimelineView(.animation(paused:reduceMotion)) { context in
      let distance = geometry.size.width + max(textWidth,1) + 24
      let elapsed = max(0,context.date.timeIntervalSince(started))
-     let x = geometry.size.width - CGFloat(elapsed * 42).truncatingRemainder(dividingBy:distance)
+     let x = geometry.size.width - CGFloat(elapsed * 52).truncatingRemainder(dividingBy:distance)
      Text(text).font(.subheadline.weight(.medium)).lineLimit(1)
       .fixedSize(horizontal:true,vertical:false)
       .background {
@@ -344,7 +344,7 @@ struct AgendaView: View {
   TimelineView(.periodic(from:.now,by:1)) { context in
    if let event = model.nextTickerEvent(side:tickerSide,now:context.date) {
     let date = event.startDate.formatted(.dateTime.weekday(.abbreviated).day().month(.defaultDigits).hour().minute().locale(Locale(identifier:"de_CH")))
-    let text = "Nächster Termin: \(date) · \(event.title ?? "Ohne Titel")"
+    let text = "\(date) · \(event.title ?? "Ohne Titel")"
     Button { noteItem = EditItem(event:event) } label: {
      NextEventMarquee(text:text)
     }.buttonStyle(.plain).accessibilityLabel(text)
