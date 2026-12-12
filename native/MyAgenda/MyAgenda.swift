@@ -497,16 +497,8 @@ struct AgendaView: View {
      }.buttonStyle(.plain)
     }
    }
-   HStack {
-    Button { navigate(-1) } label: { Image(systemName:"chevron.left").frame(width:30,height:29) }
-    Spacer()
-    Button { selectedDate = model.anchor; datePicker = true } label: {
-     Text(navigationStart.formatted(.dateTime.day().month(.defaultDigits).year().locale(Locale(identifier:"de_CH")))+" – "+navigationEnd.formatted(.dateTime.day().month(.defaultDigits).year().locale(Locale(identifier:"de_CH")))).font(.system(size:13,weight:.semibold)).foregroundStyle(Color.primary)
-    }
-    Spacer()
-    Button { navigate(1) } label: { Image(systemName:"chevron.right").frame(width:30,height:29) }
-   }.buttonStyle(.bordered)
-   HStack(spacing:4) {
+   HStack(spacing:3) {
+    dayNavigationArrow(-1)
     ForEach(0..<7,id:\.self) { offset in
      let date = model.cal.date(byAdding:.day,value:offset,to:navigationStart)!
      let isToday = model.cal.isDateInToday(date)
@@ -524,14 +516,25 @@ struct AgendaView: View {
        Text(weekdays[model.cal.component(.weekday,from:date)-1])
        Text(String(model.cal.component(.day,from:date))+".")
       }.font(.system(size:12,weight:isToday ? .bold : .medium))
-       .frame(maxWidth:.infinity,minHeight:43)
+       .frame(maxWidth:.infinity,minHeight:37)
        .foregroundStyle(isToday || selected ? Color.white : Color.primary)
        .background(isToday ? todayGreen : selected ? monthBlue : Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:10))
        .overlay { RoundedRectangle(cornerRadius:10).strokeBorder(Color.gray.opacity(0.25),lineWidth:1) }
      }.buttonStyle(.plain).accessibilityLabel(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(Locale(identifier:"de_CH"))))
     }
+    dayNavigationArrow(1)
    }
   }.padding(.horizontal,10)
+ }
+ private func dayNavigationArrow(_ direction:Int) -> some View {
+  Button { navigate(direction) } label: {
+   Image(systemName:direction < 0 ? "chevron.left" : "chevron.right")
+    .font(.system(size:15,weight:.semibold))
+    .foregroundStyle(Color.blue)
+    .frame(width:24,height:37)
+    .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:8))
+  }.buttonStyle(.plain)
+   .accessibilityLabel(direction < 0 ? "Vorheriger Zeitraum" : "Nächster Zeitraum")
  }
  func createEvent(_ date:Date) {
   guard EKEventStore.authorizationStatus(for:.event) == .fullAccess else { model.error = "Bitte Kalenderzugriff erlauben."; return }
