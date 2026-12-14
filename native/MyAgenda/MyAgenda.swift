@@ -222,8 +222,7 @@ struct AgendaView: View {
  @State private var navigationStart = Calendar.current.startOfDay(for:Date())
  @State private var scrollTarget: Date?
  @State private var dailyScrollGeneration = 0
- @State private var restoringToday = false
- @State private var dailyFirst = Calendar.current.date(byAdding:.day,value:-35,to:Calendar.current.startOfDay(for:Date()))!
+ @State private var dailyFirst = Calendar.current.startOfDay(for:Date())
  @State private var dailyLast = Calendar.current.date(byAdding:.day,value:35,to:Calendar.current.startOfDay(for:Date()))!
  @State private var dailyPosition: Date? = Calendar.current.startOfDay(for:Date())
  private var dailyDates: [Date] {
@@ -369,71 +368,75 @@ struct AgendaView: View {
    .accessibilityAddTraits(selected ? .isSelected : [])
  }
  private var continuousDayScroll: some View {
-  ScrollViewReader { proxy in
-  ScrollView {
+  // A new generation starts at its first date, without asynchronous scroll commands.
+  // Ignore writes from a scroll view that has already been replaced.
+  let generation = dailyScrollGeneration
+  let position = Binding<Date?>(get:{ dailyPosition },set:{ value in
+   guard generation == dailyScrollGeneration else { return }
+   dailyPosition = value
+  })
+  return ScrollView {
    LazyVStack(spacing:8) {
     ForEach(dailyDates,id:\.self) { date in daySection(date) }
    }.scrollTargetLayout().padding(.horizontal,10)
   }
-  .scrollPosition(id:$dailyPosition,anchor:.top)
-  .task(id:dailyScrollGeneration) {
-   guard restoringToday else { return }
-   let today = model.cal.startOfDay(for:Date())
-   do {
-    try await Task.sleep(for:.milliseconds(100))
-    guard !Task.isCancelled else { return }
-    proxy.scrollTo(today,anchor:.top)
-    dailyPosition = today
-    try await Task.sleep(for:.milliseconds(150))
-    guard !Task.isCancelled else { return }
-    proxy.scrollTo(today,anchor:.top)
-    dailyPosition = today
-    restoringToday = false
-   } catch { }
-  }
+  .scrollPosition(id:position,anchor:.top)
   .refreshable { model.reload(refreshSources:true) }
-  .onChange(of:dailyPosition) { _,position in
-   guard !restoringToday, continuousDayMode, let date = position, date >= dailyFirst, date <= dailyLast else { return }
-   if let distance = model.cal.dateComponents([.day],from:dailyFirst,to:date).day, distance <= 8,
-      let earlier = model.cal.date(byAdding:.day,value:-35,to:dailyFirst) {
-    dailyFirst = earlier
+  .simultaneousGesture(DragGesture(minimumDistance:20).onEnded { gesture in
+   // A downward swipe at the start of the loaded range opens earlier days.
+   guard generation == dailyScrollGeneration, continuousDayMode,
+         gesture.translation.height > 50,
+         abs(gesture.translation.height) > abs(gesture.translation.width),
+         dailyPosition == dailyFirst else { return }
+   extendDailyRangeBackward()
+  })
+  .onChange(of:dailyPosition) { previous,position in
+   guard generation == dailyScrollGeneration, continuousDayMode,
+         let date = position, date >= dailyFirst, date <= dailyLast else { return }
+   if let previous, date < previous,
+      let distance = model.cal.dateComponents([.day],from:dailyFirst,to:date).day, distance <= 8 {
+    extendDailyRangeBackward()
    }
    if let distance = model.cal.dateComponents([.day],from:date,to:dailyLast).day, distance <= 8,
       let later = model.cal.date(byAdding:.day,value:35,to:dailyLast) {
     dailyLast = later
    }
-   model.anchor = date
+   if model.anchor != date { model.anchor = date }
    if date < navigationStart || date > navigationEnd { navigationStart = date }
    model.ensureCoverage(around:date)
   }
-  }
+ }
+ private func extendDailyRangeBackward() {
+  guard let earlier = model.cal.date(byAdding:.day,value:-35,to:dailyFirst) else { return }
+  dailyFirst = earlier
  }
  private func resetDailyWindow(around date:Date) {
-  if let first = model.cal.date(byAdding:.day,value:-35,to:date),
-     let last = model.cal.date(byAdding:.day,value:35,to:date) {
-   dailyFirst = first
-   dailyLast = last
-   dailyPosition = date
-  }
+  let day = model.cal.startOfDay(for:date)
+  guard let last = model.cal.date(byAdding:.day,value:35,to:day) else { return }
+  // Put the requested day at index zero. Even if SwiftUI ignores an initial
+  // scroll-position binding, the fresh view starts on the correct date.
+  dailyFirst = day
+  dailyLast = last
+  dailyPosition = day
+  dailyScrollGeneration += 1
  }
  private func setViewMode(_ mode:Int) {
+  guard mode != viewMode else { return }
   if mode == 0 { resetDailyWindow(around:model.anchor) }
   viewMode = mode
   pastExpanded = false
  }
  private func returnToToday() {
-  restoringToday = true
   let today = model.cal.startOfDay(for:Date())
+  query = ""
+  activeQuickSearch = nil
   viewMode = 0
   navigationStart = today
   model.anchor = today
   pastExpanded = false
   scrollTarget = nil
-  resetDailyWindow(around:today)
-  dailyScrollGeneration += 1
-  query = ""
-  activeQuickSearch = nil
   model.ensureCoverage(around:today)
+  resetDailyWindow(around:today)
  }
  func jump(to date:Date) {
   let day = model.cal.startOfDay(for:date)
@@ -442,9 +445,13 @@ struct AgendaView: View {
   navigationStart = day
   model.anchor = day
   pastExpanded = false
-  model.reload()
-  if viewMode == 0 { resetDailyWindow(around:day) }
-  scrollTarget = day
+  model.ensureCoverage(around:day)
+  if viewMode == 0 {
+   scrollTarget = nil
+   resetDailyWindow(around:day)
+  } else {
+   scrollTarget = day
+  }
  }
  func navigate(_ direction:Int) {
   if viewMode == 2 { jump(to:model.cal.date(byAdding:.month,value:direction,to:model.anchor)!) }
@@ -504,13 +511,11 @@ struct AgendaView: View {
      let isToday = model.cal.isDateInToday(date)
      let selected = model.cal.isDate(date,inSameDayAs:model.anchor)
      Button {
-      if weekly || viewMode == 2 { viewMode = 0 }
+      viewMode = 0
       model.anchor = date
-      model.reload()
-      if date < dailyFirst || date > dailyLast { resetDailyWindow(around:date) }
-      else { dailyPosition = date }
+      model.ensureCoverage(around:date)
       scrollTarget = nil
-      DispatchQueue.main.async { scrollTarget = date }
+      resetDailyWindow(around:date)
      } label: {
       VStack(spacing:1) {
        Text(weekdays[model.cal.component(.weekday,from:date)-1])
