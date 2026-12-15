@@ -222,6 +222,8 @@ struct AgendaView: View {
  @State private var navigationStart = Calendar.current.startOfDay(for:Date())
  @State private var scrollTarget: Date?
  @State private var dailyScrollGeneration = 0
+ @State private var backwardGestureStart: Date?
+ @State private var trackingBackwardGesture = false
  @State private var dailyFirst = Calendar.current.startOfDay(for:Date())
  @State private var dailyLast = Calendar.current.date(byAdding:.day,value:35,to:Calendar.current.startOfDay(for:Date()))!
  @State private var dailyPosition: Date? = Calendar.current.startOfDay(for:Date())
@@ -381,22 +383,30 @@ struct AgendaView: View {
    }.scrollTargetLayout().padding(.horizontal,10)
   }
   .scrollPosition(id:position,anchor:.top)
-  .refreshable { model.reload(refreshSources:true) }
-  .simultaneousGesture(DragGesture(minimumDistance:20).onEnded { gesture in
-   // A downward swipe at the start of the loaded range opens earlier days.
-   guard generation == dailyScrollGeneration, continuousDayMode,
-         gesture.translation.height > 50,
+  .simultaneousGesture(DragGesture(minimumDistance:20).onChanged { _ in
+   guard generation == dailyScrollGeneration, !trackingBackwardGesture else { return }
+   trackingBackwardGesture = true
+   backwardGestureStart = dailyPosition
+  }.onEnded { gesture in
+   guard generation == dailyScrollGeneration else { return }
+   let startedAtFirst = backwardGestureStart == dailyFirst
+   trackingBackwardGesture = false
+   backwardGestureStart = nil
+   // At the upper boundary, a downward swipe opens exactly the preceding day.
+   // Never prepend a batch while SwiftUI is still tracking the old scroll position.
+   guard startedAtFirst, continuousDayMode,
+         gesture.translation.height > 45,
          abs(gesture.translation.height) > abs(gesture.translation.width),
-         dailyPosition == dailyFirst else { return }
-   extendDailyRangeBackward()
+         dailyPosition == dailyFirst,
+         let previous = model.cal.date(byAdding:.day,value:-1,to:dailyFirst) else { return }
+   model.anchor = previous
+   if previous < navigationStart { navigationStart = previous }
+   model.ensureCoverage(around:previous)
+   resetDailyWindow(around:previous)
   })
-  .onChange(of:dailyPosition) { previous,position in
+  .onChange(of:dailyPosition) { _,position in
    guard generation == dailyScrollGeneration, continuousDayMode,
          let date = position, date >= dailyFirst, date <= dailyLast else { return }
-   if let previous, date < previous,
-      let distance = model.cal.dateComponents([.day],from:dailyFirst,to:date).day, distance <= 8 {
-    extendDailyRangeBackward()
-   }
    if let distance = model.cal.dateComponents([.day],from:date,to:dailyLast).day, distance <= 8,
       let later = model.cal.date(byAdding:.day,value:35,to:dailyLast) {
     dailyLast = later
@@ -406,15 +416,13 @@ struct AgendaView: View {
    model.ensureCoverage(around:date)
   }
  }
- private func extendDailyRangeBackward() {
-  guard let earlier = model.cal.date(byAdding:.day,value:-35,to:dailyFirst) else { return }
-  dailyFirst = earlier
- }
  private func resetDailyWindow(around date:Date) {
   let day = model.cal.startOfDay(for:date)
   guard let last = model.cal.date(byAdding:.day,value:35,to:day) else { return }
   // Put the requested day at index zero. Even if SwiftUI ignores an initial
   // scroll-position binding, the fresh view starts on the correct date.
+  trackingBackwardGesture = false
+  backwardGestureStart = nil
   dailyFirst = day
   dailyLast = last
   dailyPosition = day
