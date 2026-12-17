@@ -222,10 +222,8 @@ struct AgendaView: View {
  @State private var navigationStart = Calendar.current.startOfDay(for:Date())
  @State private var scrollTarget: Date?
  @State private var dailyScrollGeneration = 0
- @State private var backwardGestureStart: Date?
- @State private var trackingBackwardGesture = false
- @State private var dailyFirst = Calendar.current.startOfDay(for:Date())
- @State private var dailyLast = Calendar.current.date(byAdding:.day,value:35,to:Calendar.current.startOfDay(for:Date()))!
+ @State private var dailyFirst = Calendar.current.date(byAdding:.day,value:-365,to:Calendar.current.startOfDay(for:Date()))!
+ @State private var dailyLast = Calendar.current.date(byAdding:.day,value:365,to:Calendar.current.startOfDay(for:Date()))!
  @State private var dailyPosition: Date? = Calendar.current.startOfDay(for:Date())
  private var dailyDates: [Date] {
   let count = model.cal.dateComponents([.day],from:dailyFirst,to:dailyLast).day ?? 0
@@ -370,11 +368,12 @@ struct AgendaView: View {
    .accessibilityAddTraits(selected ? .isSelected : [])
  }
  private var continuousDayScroll: some View {
-  // A new generation starts at its first date, without asynchronous scroll commands.
-  // Ignore writes from a scroll view that has already been replaced.
+  // Keep dates on both sides of the selected day in one stable lazy list.
+  // A swipe never rebuilds the view or inserts rows ahead of the viewport.
   let generation = dailyScrollGeneration
   let position = Binding<Date?>(get:{ dailyPosition },set:{ value in
-   guard generation == dailyScrollGeneration else { return }
+   guard generation == dailyScrollGeneration, let value,
+         value >= dailyFirst, value <= dailyLast else { return }
    dailyPosition = value
   })
   return ScrollView {
@@ -383,34 +382,9 @@ struct AgendaView: View {
    }.scrollTargetLayout().padding(.horizontal,10)
   }
   .scrollPosition(id:position,anchor:.top)
-  .simultaneousGesture(DragGesture(minimumDistance:20).onChanged { _ in
-   guard generation == dailyScrollGeneration, !trackingBackwardGesture else { return }
-   trackingBackwardGesture = true
-   backwardGestureStart = dailyPosition
-  }.onEnded { gesture in
-   guard generation == dailyScrollGeneration else { return }
-   let startedAtFirst = backwardGestureStart == dailyFirst
-   trackingBackwardGesture = false
-   backwardGestureStart = nil
-   // At the upper boundary, a downward swipe opens exactly the preceding day.
-   // Never prepend a batch while SwiftUI is still tracking the old scroll position.
-   guard startedAtFirst, continuousDayMode,
-         gesture.translation.height > 45,
-         abs(gesture.translation.height) > abs(gesture.translation.width),
-         dailyPosition == dailyFirst,
-         let previous = model.cal.date(byAdding:.day,value:-1,to:dailyFirst) else { return }
-   model.anchor = previous
-   if previous < navigationStart { navigationStart = previous }
-   model.ensureCoverage(around:previous)
-   resetDailyWindow(around:previous)
-  })
   .onChange(of:dailyPosition) { _,position in
    guard generation == dailyScrollGeneration, continuousDayMode,
          let date = position, date >= dailyFirst, date <= dailyLast else { return }
-   if let distance = model.cal.dateComponents([.day],from:date,to:dailyLast).day, distance <= 8,
-      let later = model.cal.date(byAdding:.day,value:35,to:dailyLast) {
-    dailyLast = later
-   }
    if model.anchor != date { model.anchor = date }
    if date < navigationStart || date > navigationEnd { navigationStart = date }
    model.ensureCoverage(around:date)
@@ -418,12 +392,11 @@ struct AgendaView: View {
  }
  private func resetDailyWindow(around date:Date) {
   let day = model.cal.startOfDay(for:date)
-  guard let last = model.cal.date(byAdding:.day,value:35,to:day) else { return }
-  // Put the requested day at index zero. Even if SwiftUI ignores an initial
-  // scroll-position binding, the fresh view starts on the correct date.
-  trackingBackwardGesture = false
-  backwardGestureStart = nil
-  dailyFirst = day
+  guard let first = model.cal.date(byAdding:.day,value:-365,to:day),
+        let last = model.cal.date(byAdding:.day,value:365,to:day) else { return }
+  // Only explicit navigation creates a new range. The initial position binding
+  // is the sole scroll command; there are no delayed or competing jumps.
+  dailyFirst = first
   dailyLast = last
   dailyPosition = day
   dailyScrollGeneration += 1
