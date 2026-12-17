@@ -19,6 +19,8 @@ import UserNotifications
  private var reminderTask: Task<Void,Never>?
  private var cachedStart: Date?
  private var cachedEnd: Date?
+ private var eventsByDay: [Date:[EKEvent]] = [:]
+ private var cacheCenter: Date?
  @Published var reminderStatus = ""
  @Published var anchor = Calendar.current.startOfDay(for: Date())
  @Published var placements: [String:String] = UserDefaults.standard.dictionary(forKey:"placements") as? [String:String] ?? [:]
@@ -32,13 +34,25 @@ import UserNotifications
  func reload(refreshSources: Bool = false, updateReminders: Bool = true) {
   guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return }
   if refreshSources { store.refreshSourcesIfNecessary() }
-  calendars = store.calendars(for: .event).sorted { $0.title < $1.title }
-  let month = cal.dateInterval(of: .month, for: anchor)!.start
-  let start = cal.date(byAdding:.day,value:-7,to:weekStart(month))!
-  let end = cal.date(byAdding: .day, value: 80, to: start)!
+  let available = store.calendars(for: .event).sorted { $0.title < $1.title }
+  let center = cacheCenter ?? cal.startOfDay(for:anchor)
+  let start = cal.date(byAdding:.day,value:-75,to:center)!
+  let end = cal.date(byAdding:.day,value:76,to:center)!
+  let fetched = store.events(matching:store.predicateForEvents(withStart:start,end:end,calendars:available)).sorted { $0.startDate < $1.startDate }
+  var indexed: [Date:[EKEvent]] = [:]
+  for event in fetched {
+   var day = max(start,cal.startOfDay(for:event.startDate))
+   while day < end && (day < event.endDate || day <= event.startDate) {
+    indexed[day,default:[]].append(event)
+    guard let next = cal.date(byAdding:.day,value:1,to:day), next > day else { break }
+    day = next
+   }
+  }
   cachedStart = start
   cachedEnd = end
-  events = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: calendars)).sorted { $0.startDate < $1.startDate }
+  eventsByDay = indexed
+  calendars = available
+  events = fetched
   if updateReminders { refreshTickerEvents(); scheduleReminders() }
  }
  func refreshTickerEvents() {
@@ -52,12 +66,19 @@ import UserNotifications
  func nextTickerEvent(side:String,now:Date) -> EKEvent? {
   upcomingTickerEvents.first { $0.startDate >= now && $0.calendar != nil && place($0.calendar) == side }
  }
+ func prepareDailyRange(around date:Date) {
+  let center = cal.startOfDay(for:date)
+  let first = cal.date(byAdding:.day,value:-60,to:center)!
+  let end = cal.date(byAdding:.day,value:61,to:center)!
+  if let start = cachedStart, let finish = cachedEnd, start <= first, finish >= end { return }
+  cacheCenter = center
+  reload(updateReminders:false)
+ }
  func ensureCoverage(around date: Date) {
-  guard let start = cachedStart, let end = cachedEnd else { reload(updateReminders:false); return }
-  let margin: TimeInterval = 7 * 86400
-  if date.timeIntervalSince(start) < margin || end.timeIntervalSince(date) < margin {
-   reload(updateReminders:false)
-  }
+  let day = cal.startOfDay(for:date)
+  if let start = cachedStart, let end = cachedEnd, start <= day, day < end { return }
+  cacheCenter = day
+  reload(updateReminders:false)
  }
  func place(_ c: EKCalendar) -> String { placements[c.calendarIdentifier] ?? (["kalender","1:1 mit remo","sj_26_27_sl"].contains(c.title.lowercased()) ? "R" : "L") }
  func set(_ c: EKCalendar,_ p: String) { placements[c.calendarIdentifier] = p; UserDefaults.standard.set(placements, forKey:"placements"); scheduleReminders() }
@@ -85,8 +106,7 @@ import UserNotifications
    guard !Task.isCancelled else { return }
    guard permitted else { reminderStatus = "Mitteilungen nicht erlaubt"; return }
    let now = Date()
-   let end = cal.date(byAdding:.year,value:1,to:now)!
-   let upcoming = store.events(matching:store.predicateForEvents(withStart:now,end:end,calendars:calendars)).filter { !$0.isAllDay && $0.startDate.timeIntervalSince(now)>1800 && place($0.calendar) != "O" }.sorted { $0.startDate < $1.startDate }
+   let upcoming = upcomingTickerEvents.filter { $0.startDate.timeIntervalSince(now)>1800 && $0.calendar != nil && place($0.calendar) != "O" }
    let capacity = max(0,min(60,60-(existing.count-own.count)))
    var requests = [UNNotificationRequest]()
    var seen = Set<String>()
@@ -132,8 +152,8 @@ import UserNotifications
  func items(_ date: Date,_ side: String,_ query: String) -> [EKEvent] {
   let start = cal.startOfDay(for: date), end = cal.date(byAdding:.day,value:1,to:start)!
   guard EKEventStore.authorizationStatus(for:.event) == .fullAccess else { return [] }
-  let covered = cachedStart.map { $0 <= start } == true && cachedEnd.map { $0 >= end } == true
-  let source = query.isEmpty && covered ? events : store.events(matching:store.predicateForEvents(withStart:start,end:end,calendars:calendars))
+  // Never query EventKit from a normal day-row body. The day index is populated once per reload.
+  let source = query.isEmpty ? (eventsByDay[start] ?? []) : store.events(matching:store.predicateForEvents(withStart:start,end:end,calendars:calendars))
   return source.filter { $0.startDate < end && ($0.endDate > start || $0.startDate >= start) && place($0.calendar) == side && matchesQuery($0,query) }.sorted { a,b in a.isAllDay != b.isAllDay ? a.isAllDay : a.startDate < b.startDate }
  }
  func weekStart(_ date: Date) -> Date { let d = cal.startOfDay(for:date); return cal.date(byAdding:.day,value:-((cal.component(.weekday,from:d)+5)%7),to:d)! }
@@ -222,8 +242,8 @@ struct AgendaView: View {
  @State private var navigationStart = Calendar.current.startOfDay(for:Date())
  @State private var scrollTarget: Date?
  @State private var dailyScrollGeneration = 0
- @State private var dailyFirst = Calendar.current.date(byAdding:.day,value:-365,to:Calendar.current.startOfDay(for:Date()))!
- @State private var dailyLast = Calendar.current.date(byAdding:.day,value:365,to:Calendar.current.startOfDay(for:Date()))!
+ @State private var dailyFirst = Calendar.current.date(byAdding:.day,value:-60,to:Calendar.current.startOfDay(for:Date()))!
+ @State private var dailyLast = Calendar.current.date(byAdding:.day,value:60,to:Calendar.current.startOfDay(for:Date()))!
  @State private var dailyPosition: Date? = Calendar.current.startOfDay(for:Date())
  private var dailyDates: [Date] {
   let count = model.cal.dateComponents([.day],from:dailyFirst,to:dailyLast).day ?? 0
@@ -324,7 +344,7 @@ struct AgendaView: View {
    .sheet(item:$noteItem,onDismiss:{model.reload()}) { item in EventNotes(store:model.store,event:item.event) }
    .onChange(of:quickTerms) { _,terms in if let index = activeQuickSearch, terms[index].isEmpty { returnToToday() } }
    .onChange(of:quickSymbols) { _,symbols in if let index = activeQuickSearch, symbols[index].isEmpty { returnToToday() } }
-   .task { await model.start(); returnToToday() }
+   .task { await model.start() }
    .onChange(of:phase) { _,value in if value == .active && edit == nil && noteItem == nil { model.reload(refreshSources:true) } }
    .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged).receive(on:RunLoop.main)) { _ in
     if edit == nil && noteItem == nil { model.reload() }
@@ -387,15 +407,15 @@ struct AgendaView: View {
          let date = position, date >= dailyFirst, date <= dailyLast else { return }
    if model.anchor != date { model.anchor = date }
    if date < navigationStart || date > navigationEnd { navigationStart = date }
-   model.ensureCoverage(around:date)
   }
  }
  private func resetDailyWindow(around date:Date) {
   let day = model.cal.startOfDay(for:date)
-  guard let first = model.cal.date(byAdding:.day,value:-365,to:day),
-        let last = model.cal.date(byAdding:.day,value:365,to:day) else { return }
+  guard let first = model.cal.date(byAdding:.day,value:-60,to:day),
+        let last = model.cal.date(byAdding:.day,value:60,to:day) else { return }
   // Only explicit navigation creates a new range. The initial position binding
   // is the sole scroll command; there are no delayed or competing jumps.
+  model.prepareDailyRange(around:day)
   dailyFirst = first
   dailyLast = last
   dailyPosition = day
@@ -416,7 +436,6 @@ struct AgendaView: View {
   model.anchor = today
   pastExpanded = false
   scrollTarget = nil
-  model.ensureCoverage(around:today)
   resetDailyWindow(around:today)
  }
  func jump(to date:Date) {
@@ -426,11 +445,11 @@ struct AgendaView: View {
   navigationStart = day
   model.anchor = day
   pastExpanded = false
-  model.ensureCoverage(around:day)
   if viewMode == 0 {
    scrollTarget = nil
    resetDailyWindow(around:day)
   } else {
+   model.ensureCoverage(around:day)
    scrollTarget = day
   }
  }
@@ -494,7 +513,6 @@ struct AgendaView: View {
      Button {
       viewMode = 0
       model.anchor = date
-      model.ensureCoverage(around:date)
       scrollTarget = nil
       resetDailyWindow(around:date)
      } label: {
