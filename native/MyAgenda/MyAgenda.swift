@@ -388,33 +388,21 @@ struct AgendaView: View {
    .accessibilityAddTraits(selected ? .isSelected : [])
  }
  private var continuousDayScroll: some View {
-  // Keep dates on both sides of the selected day in one stable lazy list.
-  // A swipe never rebuilds the view or inserts rows ahead of the viewport.
   let generation = dailyScrollGeneration
-  let position = Binding<Date?>(get:{ dailyPosition },set:{ value in
-   guard generation == dailyScrollGeneration, let value,
-         value >= dailyFirst, value <= dailyLast else { return }
-   dailyPosition = value
-  })
-  return ScrollView {
-   LazyVStack(spacing:8) {
-    ForEach(dailyDates,id:\.self) { date in daySection(date) }
-   }.scrollTargetLayout().padding(.horizontal,10)
-  }
-  .scrollPosition(id:position,anchor:.top)
-  .onChange(of:dailyPosition) { _,position in
-   guard generation == dailyScrollGeneration, continuousDayMode,
-         let date = position, date >= dailyFirst, date <= dailyLast else { return }
+  let target = dailyPosition ?? model.anchor
+  return AgendaDayScroll(dates:dailyDates,initialDate:target,onVisibleDate:{ date in
+   guard generation == dailyScrollGeneration, continuousDayMode else { return }
+   dailyPosition = date
    if model.anchor != date { model.anchor = date }
    if date < navigationStart || date > navigationEnd { navigationStart = date }
-  }
+  }, row:{ date in daySection(date) })
  }
  private func resetDailyWindow(around date:Date) {
   let day = model.cal.startOfDay(for:date)
   guard let first = model.cal.date(byAdding:.day,value:-60,to:day),
         let last = model.cal.date(byAdding:.day,value:60,to:day) else { return }
-  // Only explicit navigation creates a new range. The initial position binding
-  // is the sole scroll command; there are no delayed or competing jumps.
+  // Only explicit navigation creates a new range. The new scroll view receives
+  // the requested date independently of its visible-row reporting.
   model.prepareDailyRange(around:day)
   dailyFirst = first
   dailyLast = last
@@ -596,6 +584,47 @@ struct AgendaView: View {
    if !allDay.isEmpty && !timed.isEmpty { Rectangle().fill(Color.red.opacity(0.9)).frame(height:2).padding(.vertical,3) }
    ForEach(Array(timed.enumerated()),id:\.offset) { _,event in EventCard(event:event,compact:weekly,onEdit:{edit = EditItem(event:event)},onNotes:{noteItem = EditItem(event:event)}) }
   }.frame(maxWidth:.infinity,alignment:.topLeading)
+ }
+}
+private struct AgendaDayScroll<Row:View>: View {
+ let dates: [Date]
+ let onVisibleDate: (Date) -> Void
+ let row: (Date) -> Row
+ @State private var requestedDate: Date
+ @State private var ready = false
+ @State private var visibleDate: Date?
+ init(dates:[Date],initialDate:Date,onVisibleDate:@escaping (Date)->Void,@ViewBuilder row:@escaping (Date)->Row) {
+  self.dates = dates
+  self.onVisibleDate = onVisibleDate
+  self.row = row
+  _requestedDate = State(initialValue:initialDate)
+ }
+ var body: some View {
+  ScrollViewReader { proxy in
+   ScrollView {
+    LazyVStack(spacing:8) {
+     ForEach(dates,id:\.self) { date in row(date) }
+    }.scrollTargetLayout().padding(.horizontal,10)
+   }
+   .scrollPosition(id:$visibleDate,anchor:.top)
+   .onAppear {
+    // Execute the initial jump after SwiftUI has installed the scroll targets.
+    let destination = requestedDate
+    DispatchQueue.main.async {
+     var transaction = Transaction()
+     transaction.disablesAnimations = true
+     withTransaction(transaction) {
+      proxy.scrollTo(destination,anchor:.top)
+      visibleDate = destination
+     }
+     ready = true
+    }
+   }
+   .onChange(of:visibleDate) { _,date in
+    guard ready, let date else { return }
+    onVisibleDate(date)
+   }
+  }
  }
 }
 private struct QuickSearchSetting: View {
